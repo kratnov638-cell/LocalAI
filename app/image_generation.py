@@ -39,8 +39,8 @@ class ImageGenerationWorker(QObject):
         started = time.perf_counter()
         try:
             self.status.emit(
-                "Проверка SDXL-модели и runtime (CPU + AMD Vulkan)…"
-                if self.options.get("use_vulkan") else "Проверка SDXL-модели и runtime (CPU)…"
+                "Проверка модели генерации и runtime (CPU + AMD Vulkan)…"
+                if self.options.get("use_vulkan") else "Проверка модели генерации и runtime (CPU)…"
             )
             self.output_path.parent.mkdir(parents=True, exist_ok=True)
             self.engine.generate(
@@ -76,11 +76,12 @@ class ImageGenerationPage(QWidget):
         layout = QVBoxLayout(self)
         form = QFormLayout()
         model_row = QHBoxLayout()
-        detected = self.engine.find_sdxl_model()
+        detected = self.engine.find_image_model()
         remembered = settings.value("image_model_path", "", type=str)
         initial_model = remembered if remembered and Path(remembered).is_file() else str(detected or "")
         self.model_path = QLineEdit(initial_model)
-        self.model_path.setPlaceholderText("Путь к модели генерации изображений (.gguf, .safetensors, .ckpt)")
+        self.model_path.setPlaceholderText("Путь к модели генерации (.gguf, .safetensors, .ckpt)")
+        self.model_path.editingFinished.connect(lambda: self._sync_model_controls(self.model_path.text().strip()))
         model_button = QPushButton("Выбрать модель…")
         model_button.clicked.connect(self.choose_model)
         model_row.addWidget(self.model_path, 1)
@@ -105,10 +106,13 @@ class ImageGenerationPage(QWidget):
             options.addWidget(QLabel(label))
             options.addWidget(control)
         form.addRow("Параметры:", options)
+        self._selected_architecture = None
+        if initial_model:
+            self._sync_model_controls(initial_model)
         layout.addLayout(form)
 
         action_row = QHBoxLayout()
-        self.generate_button = QPushButton("Сгенерировать изображение (CPU)")
+        self.generate_button = QPushButton("Сгенерировать изображение")
         self.generate_button.clicked.connect(self.generate)
         self.cancel_button = QPushButton("Остановить")
         self.cancel_button.setEnabled(False)
@@ -120,8 +124,9 @@ class ImageGenerationPage(QWidget):
         action_row.addWidget(self.open_output_button)
         layout.addLayout(action_row)
 
+        backend_label = "AMD Vulkan + CPU" if settings.value("image_vulkan_enabled", False, type=bool) else "CPU"
         self.status_label = QLabel(
-            f"Отдельный движок генерации · CPU. Модель: {initial_model or 'не найдена в ' + str(self.engine.models_dir)}. "
+            f"Отдельный движок генерации · {backend_label}. Модель: {initial_model or 'не найдена в ' + str(self.engine.models_dir)}. "
             "Выбирать внешний исполняемый файл не требуется."
         )
         self.status_label.setWordWrap(True)
@@ -153,6 +158,24 @@ class ImageGenerationPage(QWidget):
         if path:
             self.model_path.setText(path)
             self.settings.setValue("image_model_path", path)
+            self._sync_model_controls(path)
+
+    def _sync_model_controls(self, model_path):
+        """Keep UI defaults aligned with the selected diffusion family."""
+        try:
+            info = self.engine.inspect_model(model_path)
+        except (GenerativeModelError, OSError, ValueError):
+            return
+        self._selected_architecture = info.architecture
+        is_flux3 = info.architecture == "flux3"
+        self.steps.setEnabled(not is_flux3)
+        if is_flux3:
+            self.steps.setValue(16)
+            self.negative_prompt.setEnabled(False)
+            self.negative_prompt.setPlaceholderText("FLUX.3 Klein distilled: CFG 1.0, negative prompt не используется")
+        else:
+            self.negative_prompt.setEnabled(True)
+            self.negative_prompt.setPlaceholderText("Необязательный negative prompt")
 
     def generate(self):
         if self.thread is not None:
@@ -181,7 +204,7 @@ class ImageGenerationPage(QWidget):
         }
         self.generate_button.setEnabled(False)
         self.cancel_button.setEnabled(True)
-        self.status_label.setText("Движок проверяет модель и компоненты SDXL…")
+        self.status_label.setText("Движок проверяет модель и её компоненты…")
         self.status_changed.emit(self.status_label.text())
         self.thread = QThread(self)
         self.worker = ImageGenerationWorker(self.engine, model.resolve(), prompt, output, options)

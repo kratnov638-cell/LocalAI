@@ -1,0 +1,63 @@
+package tokenizer
+
+import "testing"
+
+func TestGemma4SentencePieceBPE(t *testing.T) {
+	meta := map[string]any{"tokenizer.ggml.tokens": []any{"<pad>", "<bos>", "<eos>", "<unk>", "hello", "▁world", "!"}, "tokenizer.ggml.merges": []any{"h e", "he l", "hel l", "hell o", "▁ w", "▁w o", "▁wo r", "▁wor l", "▁worl d"}, "tokenizer.ggml.model": "gemma4", "tokenizer.ggml.bos_token_id": uint32(1), "tokenizer.ggml.eos_token_id": uint32(2)}
+	tok, err := New(meta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids, err := tok.Encode("hello world!", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []int{4, 5, 6}
+	if len(ids) != len(want) {
+		t.Fatalf("ids=%v", ids)
+	}
+	for i := range want {
+		if ids[i] != want[i] {
+			t.Fatalf("ids=%v want=%v", ids, want)
+		}
+	}
+	if got := tok.Decode(ids); got != "hello world!" {
+		t.Fatalf("decode=%q", got)
+	}
+}
+func TestSpecialTokenAndStreamingUTF8(t *testing.T) {
+	meta := map[string]any{"tokenizer.ggml.tokens": []any{"<eos>", "<|im_end|>", "Ã", "©"}, "tokenizer.ggml.merges": []any{}, "tokenizer.ggml.pre": "qwen2", "tokenizer.ggml.eos_token_id": uint32(0)}
+	tok, err := New(meta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tok.StopIDs) != 2 || !tok.StopIDs[1] {
+		t.Fatalf("stop IDs=%v", tok.StopIDs)
+	}
+	// Token strings are GPT-2 byte-alphabet symbols for the two UTF-8 bytes.
+	d := tok.NewDecoder()
+	var got string
+	got += tok.DecodeToken(2, d)
+	got += tok.DecodeToken(3, d)
+	got += d.Flush()
+	if got != "é" {
+		t.Fatalf("stream decode=%q", got)
+	}
+}
+
+func TestQwenPretokenizerSplitsUnicodeAndDigits(t *testing.T) {
+	tok, err := New(map[string]any{"tokenizer.ggml.tokens": []any{"x"}, "tokenizer.ggml.pre": "qwen2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := tok.pieces("Привет 123!")
+	want := []string{"Привет", " ", "123", "!"}
+	if len(got) != len(want) {
+		t.Fatalf("pieces=%q want=%q", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("pieces=%q want=%q", got, want)
+		}
+	}
+}

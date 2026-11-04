@@ -3,6 +3,7 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 
@@ -83,6 +84,25 @@ def write_tiny_gguf(path, architecture="llama"):
 
 
 class SessionIntegrationTests(unittest.TestCase):
+    def test_go_bridge_is_mandatory_and_owned_by_session(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'tiny.gguf'
+            write_tiny_gguf(path)
+            fake = type('FakeGoModel', (), {
+                '_weights': {}, 'encode': lambda self, text, add_bos=None: [1, 2],
+                'close': lambda self: setattr(self, 'closed', True),
+            })()
+            with patch.dict('os.environ', {'LOCALAI_GO_CONTEXT': '64'}):
+                with patch('engine.session.GoModelProxy', return_value=fake) as proxy:
+                    session = InferenceSession(path)
+                    self.assertIs(session.model, fake)
+                    executable = Path(__file__).resolve().parents[1] / 'build' / 'localai-engine.exe'
+                    proxy.assert_called_once_with(str(path.resolve()), executable, max_seq=64)
+                    self.assertIs(session.tokenizer, fake)
+                    self.assertEqual(session.tokenizer.encode('Hi'), [1, 2])
+                    session.close()
+                    self.assertTrue(fake.closed)
+
     def test_bounded_matvec_and_row_match_full_tensor_decode(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'tiny.gguf'
@@ -103,25 +123,18 @@ class SessionIntegrationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'qwen35.gguf'
             write_tiny_gguf(path, architecture='qwen35')
-            with self.assertRaisesRegex(ValueError, 'Missing required Qwen3.5 metadata'):
-                InferenceSession(path)
+            with patch('engine.session.GoModelProxy', side_effect=RuntimeError('Missing required Qwen3.5 metadata')) as proxy:
+                with self.assertRaisesRegex(RuntimeError, 'Missing required Qwen3.5 metadata'):
+                    InferenceSession(path)
+                proxy.assert_called_once()
 
-    def test_full_custom_stack_and_weight_cache_reuse(self):
+    def test_missing_go_executable_fails_without_python_fallback(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'tiny.gguf'
             write_tiny_gguf(path)
-            session = InferenceSession(path)
-            try:
-                prompt_ids = session.tokenizer.encode('Hi', add_bos=False)
-                pieces = []
-                session.model.generate(prompt_ids, session.tokenizer, threading.Event(), pieces.append,
-                                       temperature=0, max_new=3)
-                self.assertEqual(''.join(pieces), 'AAA')
-                cached = session.model.w('token_embd.weight')
-                self.assertIs(session.model.w('token_embd.weight'), cached)
-            finally:
-                session.close()
-            self.assertTrue(session.closed)
+            with patch('engine.session.Path.is_file', return_value=False):
+                with self.assertRaisesRegex(FileNotFoundError, 'Go inference engine not found'):
+                    InferenceSession(path)
 
 
 if __name__ == '__main__':

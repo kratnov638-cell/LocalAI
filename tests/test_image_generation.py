@@ -21,6 +21,19 @@ def _write_minimal_gguf(path, architecture="sdxl"):
     path.write_bytes(data)
 
 
+def _write_flux3_gguf(path):
+    # The published FLUX.3 Klein GGUF has no metadata entries; stable-diffusion.cpp
+    # identifies it by these two tensor names.
+    def tensor(name, offset):
+        return (_gguf_string(name) + struct.pack("<I", 1) + struct.pack("<Q", 32)
+                + struct.pack("<I", 0) + struct.pack("<Q", offset))
+    data = bytearray(b"GGUF" + struct.pack("<IQQ", 3, 2, 0))
+    data += tensor("emb_in.image.weight", 0)
+    data += tensor("txt_mode_blocks.0.q_proj.weight", 128)
+    data += bytes(512)
+    path.write_bytes(data)
+
+
 class GenerativeEngineTests(unittest.TestCase):
     def test_cpu_backend_remains_default(self):
         self.assertEqual(GenerativeEngine._backend_args(False), ["--backend", "cpu"])
@@ -31,6 +44,15 @@ class GenerativeEngineTests(unittest.TestCase):
             [
                 "--backend", "diffusion=vulkan0,te=cpu,vae=vulkan0",
                 "--max-vram", "vulkan0=3.2", "--auto-fit", "on",
+            ],
+        )
+
+    def test_flux3_uses_lower_vulkan_budget_for_4gb_cards(self):
+        self.assertEqual(
+            GenerativeEngine._backend_args(True, flux3=True),
+            [
+                "--backend", "diffusion=vulkan0,te=cpu,vae=vulkan0",
+                "--max-vram", "vulkan0=2.7", "--auto-fit", "on",
             ],
         )
 
@@ -76,6 +98,41 @@ class GenerativeEngineTests(unittest.TestCase):
             self.assertEqual(info.architecture, "sdxl")
             self.assertEqual(info.tensor_count, 0)
 
+    def test_inspects_flux3_from_tensor_names_when_metadata_is_absent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            model = Path(tmp) / "flux3-image-klein-Q3_K.gguf"
+            _write_flux3_gguf(model)
+            info = GenerativeEngine(tmp, tmp).inspect_model(model)
+            self.assertEqual(info.architecture, "flux3")
+            self.assertEqual(info.tensor_count, 2)
+
+    def test_finds_flux3_companion_encoder_and_vae(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            llm = root / "Qwen3-VL-4B-Instruct-Q4_K_M.gguf"
+            vae = root / "ae.safetensors"
+            llm.write_bytes(b"encoder")
+            vae.write_bytes(b"vae")
+            self.assertEqual(GenerativeEngine(root, root)._find_flux3_components(root), (llm, vae))
+
+    def test_image_model_discovery_prefers_flux3_in_immediate_model_subfolder(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            flux_dir = root / "flux3-image-klein-Q3_K_gguf"
+            flux_dir.mkdir()
+            model = flux_dir / "flux3-image-klein-Q3_K.gguf"
+            _write_flux3_gguf(model)
+            engine = GenerativeEngine(root, root)
+            self.assertEqual(engine.find_image_model(), model.resolve())
+
+    def test_image_model_discovery_falls_back_to_existing_sdxl(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            model = root / "sdxl_base.gguf"
+            _write_minimal_gguf(model)
+            engine = GenerativeEngine(root, root)
+            self.assertEqual(engine.find_image_model(), model.resolve())
+
     def test_accepts_full_safetensors_checkpoint_without_companion_files(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -91,6 +148,14 @@ class GenerativeEngineTests(unittest.TestCase):
             model = root / "sd_xl_base_1.0.safetensors"
             model.write_bytes(b"0" * (1024 * 1024))
             self.assertEqual(GenerativeEngine(root, root).find_sdxl_model(), model.resolve())
+
+    def test_installed_sd_xl_base_checkpoint_remains_discoverable(self):
+        model = Path(r"C:\LLM\sd_xl_base_1.0.safetensors")
+        if not model.is_file():
+            self.skipTest("Local sd_xl_base_1.0.safetensors is not available")
+        engine = GenerativeEngine(Path(__file__).resolve().parents[1])
+        self.assertEqual(engine.find_sdxl_model(), model.resolve())
+        self.assertEqual(engine.inspect_model(model).architecture, "sdxl-checkpoint")
 
     def test_rejects_language_model_architecture(self):
         with tempfile.TemporaryDirectory() as tmp:

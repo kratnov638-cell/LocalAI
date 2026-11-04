@@ -53,7 +53,8 @@ def _build() -> bool:
         # such as "C:\Program Files\..." and makes an otherwise valid build fail.
         result = subprocess.run(command, shell=True, cwd=str(_ROOT.parent),
                                 capture_output=True, text=True, timeout=120,
-                                check=False)
+                                check=False,
+                                creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
         if result.returncode != 0 or not _DLL.exists():
             _LOG.warning('Native AVX2 build failed (exit=%s): %s', result.returncode,
                          (result.stderr or result.stdout).strip()[-2000:])

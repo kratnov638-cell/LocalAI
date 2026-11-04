@@ -1197,3 +1197,1286 @@ Traceback (most recent call last):
   File "C:\LocalAI\engine\generative\engine.py", line 284, in generate
     raise GenerativeModelError("Генерация отменена пользователем.")
 engine.generative.engine.GenerativeModelError: Генерация отменена пользователем.
+2026-10-31 20:32:17,790 INFO engine.generative.engine: Image generation command (sdxl): C:\LocalAI\engine\generative\bin\sd-cli.exe --mode img_gen --diffusion-model C:\LLM\sdxl_base_1.0_Q4_K_S\sdxl_base_1.0_Q4_K_S.gguf --clip_l C:\LLM\sdxl_base_1.0_Q4_K_S\sdxl_clip_l.safetensors --clip_g C:\LLM\sdxl_base_1.0_Q4_K_S\sdxl_clip_g.safetensors --vae C:\LLM\sdxl_base_1.0_Q4_K_S\sdxl_vae.safetensors --backend diffusion=vulkan0,te=cpu,vae=vulkan0 --max-vram vulkan0=3.2 --auto-fit on --threads 0 --rng cpu --prompt-file C:\LocalAI\generated_images\localai-mf5s_wwo.prompt.txt --negative-prompt-file C:\LocalAI\generated_images\localai-ogwupa4h.negative-prompt.txt --width 512 --height 512 --steps 16 --seed 42 --output C:\LocalAI\generated_images\image_20261031_203217_282100.png
+2026-10-31 20:32:17,854 INFO engine.generative.engine: sd-cli: ggml_vulkan: Found 1 Vulkan devices:
+2026-10-31 20:32:17,855 INFO engine.generative.engine: sd-cli: ggml_vulkan: 0 = AMD Radeon RX 6400 (AMD proprietary driver) | uma: 0 | fp16: 1 | bf16: 0 | fp4: 0 | warp size: 32 | shared memory: 32768 | int dot: 1 | matrix cores: none
+2026-10-31 20:32:17,855 INFO engine.generative.engine: sd-cli: load_backend: loaded Vulkan backend from C:\LocalAI\engine\generative\bin\ggml-vulkan.dll
+2026-10-31 20:32:17,866 INFO engine.generative.engine: sd-cli: load_backend: loaded CPU backend from C:\LocalAI\engine\generative\bin\ggml-cpu-haswell.dll
+2026-10-31 20:32:17,866 INFO engine.generative.engine: sd-cli: [I] loading diffusion model from 'C:\LLM\sdxl_base_1.0_Q4_K_S\sdxl_base_1.0_Q4_K_S.gguf' --- diffusion_engine.cpp:692
+2026-10-31 20:32:17,867 INFO engine.generative.engine: sd-cli: [I] load C:\LLM\sdxl_base_1.0_Q4_K_S\sdxl_base_1.0_Q4_K_S.gguf using gguf format --- model_loader.cpp:216
+2026-10-31 20:32:17,879 INFO engine.generative.engine: sd-cli: [I] loading clip_l from 'C:\LLM\sdxl_base_1.0_Q4_K_S\sdxl_clip_l.safetensors' --- diffusion_engine.cpp:713
+2026-10-31 20:32:17,882 INFO engine.generative.engine: sd-cli: [I] load C:\LLM\sdxl_base_1.0_Q4_K_S\sdxl_clip_l.safetensors using safetensors format --- model_loader.cpp:222
+2026-10-31 20:32:17,887 INFO engine.generative.engine: sd-cli: [I] loading clip_g from 'C:\LLM\sdxl_base_1.0_Q4_K_S\sdxl_clip_g.safetensors' --- diffusion_engine.cpp:720
+2026-10-31 20:32:17,890 INFO engine.generative.engine: sd-cli: [I] load C:\LLM\sdxl_base_1.0_Q4_K_S\sdxl_clip_g.safetensors using safetensors format --- model_loader.cpp:222
+2026-10-31 20:32:17,897 INFO engine.generative.engine: sd-cli: [I] loading vae from 'C:\LLM\sdxl_base_1.0_Q4_K_S\sdxl_vae.safetensors' --- diffusion_engine.cpp:763
+2026-10-31 20:32:17,900 INFO engine.generative.engine: sd-cli: [I] load C:\LLM\sdxl_base_1.0_Q4_K_S\sdxl_vae.safetensors using safetensors format --- model_loader.cpp:222
+2026-10-31 20:32:17,923 INFO engine.generative.engine: sd-cli: [E] get sd version from file failed: '' --- diffusion_engine.cpp:972
+2026-10-31 20:32:17,924 INFO engine.generative.engine: sd-cli: [I] new_sd_ctx_t failed --- main.cpp:894
+2026-10-31 20:32:18,141 ERROR app.image_generation: Image generation failed
+Traceback (most recent call last):
+  File "C:\LocalAI\app\image_generation.py", line 46, in run
+    self.engine.generate(
+    ~~~~~~~~~~~~~~~~~~~~^
+        self.model_path, self.prompt, self.output_path,
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        progress=self.status.emit, cancelled=self.stop_event.is_set,
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        **self.options,
+        ^^^^^^^^^^^^^^^
+    )
+    ^
+  File "C:\LocalAI\engine\generative\engine.py", line 350, in generate
+    raise GenerativeModelError(
+        f"stable-diffusion.cpp завершился с кодом {process.returncode}.\n{log_tail}"
+    )
+engine.generative.engine.GenerativeModelError: stable-diffusion.cpp завершился с кодом 1.
+ggml_vulkan: Found 1 Vulkan devices:
+ggml_vulkan: 0 = AMD Radeon RX 6400 (AMD proprietary driver) | uma: 0 | fp16: 1 | bf16: 0 | fp4: 0 | warp size: 32 | shared memory: 32768 | int dot: 1 | matrix cores: none
+load_backend: loaded Vulkan backend from C:\LocalAI\engine\generative\bin\ggml-vulkan.dll
+load_backend: loaded CPU backend from C:\LocalAI\engine\generative\bin\ggml-cpu-haswell.dll
+[I] loading diffusion model from 'C:\LLM\sdxl_base_1.0_Q4_K_S\sdxl_base_1.0_Q4_K_S.gguf' --- diffusion_engine.cpp:692
+[I] load C:\LLM\sdxl_base_1.0_Q4_K_S\sdxl_base_1.0_Q4_K_S.gguf using gguf format --- model_loader.cpp:216
+[I] loading clip_l from 'C:\LLM\sdxl_base_1.0_Q4_K_S\sdxl_clip_l.safetensors' --- diffusion_engine.cpp:713
+[I] load C:\LLM\sdxl_base_1.0_Q4_K_S\sdxl_clip_l.safetensors using safetensors format --- model_loader.cpp:222
+[I] loading clip_g from 'C:\LLM\sdxl_base_1.0_Q4_K_S\sdxl_clip_g.safetensors' --- diffusion_engine.cpp:720
+[I] load C:\LLM\sdxl_base_1.0_Q4_K_S\sdxl_clip_g.safetensors using safetensors format --- model_loader.cpp:222
+[I] loading vae from 'C:\LLM\sdxl_base_1.0_Q4_K_S\sdxl_vae.safetensors' --- diffusion_engine.cpp:763
+[I] load C:\LLM\sdxl_base_1.0_Q4_K_S\sdxl_vae.safetensors using safetensors format --- model_loader.cpp:222
+[E] get sd version from file failed: '' --- diffusion_engine.cpp:972
+[I] new_sd_ctx_t failed --- main.cpp:894
+2026-10-31 20:32:28,344 INFO engine.generative.engine: Image generation command (sdxl-checkpoint): C:\LocalAI\engine\generative\bin\sd-cli.exe --mode img_gen --model C:\LLM\sd_xl_base_1.0.safetensors --backend diffusion=vulkan0,te=cpu,vae=vulkan0 --max-vram vulkan0=3.2 --auto-fit on --threads 0 --rng cpu --prompt-file C:\LocalAI\generated_images\localai-dg9avuzm.prompt.txt --negative-prompt-file C:\LocalAI\generated_images\localai-gqk9nk3i.negative-prompt.txt --width 512 --height 512 --steps 16 --seed 42 --output C:\LocalAI\generated_images\image_20261031_203228_941000.png
+2026-10-31 20:32:28,407 INFO engine.generative.engine: sd-cli: ggml_vulkan: Found 1 Vulkan devices:
+2026-10-31 20:32:28,407 INFO engine.generative.engine: sd-cli: ggml_vulkan: 0 = AMD Radeon RX 6400 (AMD proprietary driver) | uma: 0 | fp16: 1 | bf16: 0 | fp4: 0 | warp size: 32 | shared memory: 32768 | int dot: 1 | matrix cores: none
+2026-10-31 20:32:28,407 INFO engine.generative.engine: sd-cli: load_backend: loaded Vulkan backend from C:\LocalAI\engine\generative\bin\ggml-vulkan.dll
+2026-10-31 20:32:28,419 INFO engine.generative.engine: sd-cli: load_backend: loaded CPU backend from C:\LocalAI\engine\generative\bin\ggml-cpu-haswell.dll
+2026-10-31 20:32:28,420 INFO engine.generative.engine: sd-cli: [I] loading model from 'C:\LLM\sd_xl_base_1.0.safetensors' --- diffusion_engine.cpp:685
+2026-10-31 20:32:28,426 INFO engine.generative.engine: sd-cli: [I] load C:\LLM\sd_xl_base_1.0.safetensors using safetensors format --- model_loader.cpp:222
+2026-10-31 20:32:28,459 INFO engine.generative.engine: sd-cli: [I] Version: SDXL  --- diffusion_engine.cpp:975
+2026-10-31 20:32:28,459 INFO engine.generative.engine: sd-cli: [I] auto-fit plan: --- backend_fit.cpp:323
+2026-10-31 20:32:28,459 INFO engine.generative.engine: sd-cli: [I]   devices: --- backend_fit.cpp:324
+2026-10-31 20:32:28,459 INFO engine.generative.engine: sd-cli: [I]     Vulkan0      AMD Radeon RX 6400               free   3443 MiB, budget   3276 MiB --- backend_fit.cpp:328
+2026-10-31 20:32:28,460 INFO engine.generative.engine: sd-cli: [I]     RAM          free  24447 MiB, params budget  22002 MiB --- backend_fit.cpp:334
+2026-10-31 20:32:28,460 INFO engine.generative.engine: sd-cli: [I]   compute-device weight cache priority: diffusion > te > vae --- backend_fit.cpp:336
+2026-10-31 20:32:28,460 INFO engine.generative.engine: sd-cli: [I]   components (params: compute device -> RAM -> other GPU -> disk): --- backend_fit.cpp:337
+2026-10-31 20:32:28,460 INFO engine.generative.engine: sd-cli: [I]     DiT          params   4897 MiB, compute reserve  2048 MiB -> compute Vulkan0, params cpu --- backend_fit.cpp:348
+2026-10-31 20:32:28,460 INFO engine.generative.engine: sd-cli: [I]     Conditioner  params   1559 MiB, compute reserve  2048 MiB -> compute CPU, params cpu --- backend_fit.cpp:348
+2026-10-31 20:32:28,461 INFO engine.generative.engine: sd-cli: [I]     VAE          params    159 MiB, compute reserve  1024 MiB -> compute Vulkan0, params cpu --- backend_fit.cpp:348
+2026-10-31 20:32:28,461 INFO engine.generative.engine: sd-cli: [I] auto-fit: --backend "diffusion=vulkan0,te=cpu,vae=vulkan0" --params-backend "diffusion=cpu,te=cpu,vae=cpu" --- backend_fit.cpp:477
+2026-10-31 20:32:28,495 INFO engine.generative.engine: sd-cli: [I] Weight type stat:                      f16: 2515  --- diffusion_engine.cpp:1548
+2026-10-31 20:32:28,495 INFO engine.generative.engine: sd-cli: [I] Conditioner weight type stat:          f16: 587   --- diffusion_engine.cpp:1549
+2026-10-31 20:32:28,495 INFO engine.generative.engine: sd-cli: [I] Diffusion model weight type stat:      f16: 1680  --- diffusion_engine.cpp:1550
+2026-10-31 20:32:28,495 INFO engine.generative.engine: sd-cli: [I] VAE weight type stat:                  f16: 248   --- diffusion_engine.cpp:1551
+2026-10-31 20:32:28,575 INFO engine.generative.engine: sd-cli: [I] using VAE for encoding / decoding --- model_builders.cpp:210
+2026-10-31 20:32:28,575 INFO engine.generative.engine: sd-cli: [I] vae decoder: ch = 128 --- auto_encoder_kl.hpp:529
+2026-10-31 20:32:28,575 INFO engine.generative.engine: sd-cli: [W] No valid VAE specified with --vae or --force-sdxl-vae-conv-scale flag set, using Conv2D scale 0.031 --- sd.cpp:15
+2026-10-31 20:32:28,576 INFO engine.generative.engine: sd-cli: [I] flash attention auto: CPU -> on (CPU) --- flash_attn.cpp:66
+2026-10-31 20:32:28,806 INFO engine.generative.engine: sd-cli: [I] flash attention auto: Vulkan0 -> off (probe: normal 1.755 ms, flash 30.889 ms) --- flash_attn.cpp:95
+2026-10-31 20:32:28,812 INFO engine.generative.engine: sd-cli: [W] conv2d direct auto: Vulkan0 -> off (probe output check failed) --- conv_direct.cpp:79
+2026-10-31 20:32:28,818 INFO engine.generative.engine: sd-cli: [W] conv3d direct auto: Vulkan0 -> off (probe output check failed) --- conv_direct.cpp:79
+2026-10-31 20:32:28,819 INFO engine.generative.engine: sd-cli: [I] total params memory size = 6624.11MB (VRAM 0.00MB, RAM 6624.11MB): text_encoders 1564.36MB(RAM), diffusion_model 4900.07MB(RAM), vae 159.68MB(RAM), controlnet 0.00MB(N/A), extensions 0.00MB(N/A) --- diffusion_engine.cpp:1438
+2026-10-31 20:32:28,819 INFO engine.generative.engine: sd-cli: [I] running in eps-prediction mode --- diffusion_engine.cpp:1467
+2026-10-31 20:32:28,822 INFO engine.generative.engine: sd-cli: [I] generate_image 512x512 --- image.cpp:869
+2026-10-31 20:32:28,833 INFO engine.generative.engine: sd-cli: [I] get_sigmas with discrete scheduler --- denoiser.hpp:1129
+2026-10-31 20:32:28,833 INFO engine.generative.engine: sd-cli: [I] sampling using Euler A method --- request.cpp:477
+2026-10-31 20:32:28,837 INFO engine.generative.engine: sd-cli: [I] clip build cached graph cut plan done (taking 1 ms) --- ggml_graph_cut.cpp:1034
+2026-10-31 20:32:29,051 INFO engine.generative.engine: sd-cli:   |##################################################| 178/178 -   1.02GB/s[K
+2026-10-31 20:32:29,051 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.09s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 20:32:29,186 INFO engine.generative.engine: sd-cli: [I] clip build cached graph cut plan done (taking 2 ms) --- ggml_graph_cut.cpp:1034
+2026-10-31 20:32:29,604 INFO engine.generative.engine: sd-cli:   |##################                                | 132/374 -   2.23GB/s[K
+2026-10-31 20:32:29,808 INFO engine.generative.engine: sd-cli:   |##########################################        | 312/374 -   2.44GB/s[K
+2026-10-31 20:32:29,809 INFO engine.generative.engine: sd-cli:   |##################################################| 374/374 -   2.02GB/s[K
+2026-10-31 20:32:29,809 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.62s (read: 0.50s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 20:32:30,654 INFO engine.generative.engine: sd-cli: [I] clip build cached graph cut plan done (taking 2 ms) --- ggml_graph_cut.cpp:1034
+2026-10-31 20:32:30,870 INFO engine.generative.engine: sd-cli:   |##################################################| 15/15 - 190.01MB/s[K
+2026-10-31 20:32:30,870 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 20:32:32,642 INFO engine.generative.engine: sd-cli: [I] clip build cached graph cut plan done (taking 2 ms) --- ggml_graph_cut.cpp:1034
+2026-10-31 20:32:33,581 INFO engine.generative.engine: sd-cli: [I] get_learned_condition completed, taking 4.74s --- image.cpp:580
+2026-10-31 20:32:33,581 INFO engine.generative.engine: sd-cli: [I] generating image: 1/1 - seed 42 --- image.cpp:920
+2026-10-31 20:32:33,594 INFO engine.generative.engine: sd-cli: [I] unet build cached graph cut plan done (taking 7 ms) --- ggml_graph_cut.cpp:1034
+2026-10-31 20:32:33,823 INFO engine.generative.engine: sd-cli:   |##################################################| 20/20 -  86.86MB/s[K
+2026-10-31 20:32:33,824 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.01s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 20:32:34,076 INFO engine.generative.engine: sd-cli:   |##################################################| 10/10 -  20.38MB/s[K
+2026-10-31 20:32:34,076 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.00s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 20:32:34,325 INFO engine.generative.engine: sd-cli:   |##################################################| 60/60 - 257.15MB/s[K
+2026-10-31 20:32:34,326 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.03s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 20:32:34,622 INFO engine.generative.engine: sd-cli:   |##################################################| 56/56 - 253.98MB/s[K
+2026-10-31 20:32:34,623 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.22s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 20:32:35,175 INFO engine.generative.engine: sd-cli:   |###########################################       | 185/220 -   2.58GB/s[K
+2026-10-31 20:32:35,175 INFO engine.generative.engine: sd-cli:   |##################################################| 220/220 -   1.69GB/s[K
+2026-10-31 20:32:35,175 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.42s (read: 0.25s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 20:32:35,990 INFO engine.generative.engine: sd-cli:   |########################################          | 170/216 -   2.51GB/s[K
+2026-10-31 20:32:35,990 INFO engine.generative.engine: sd-cli:   |##################################################| 216/216 -   1.74GB/s[K
+2026-10-31 20:32:35,990 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.41s (read: 0.26s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 20:32:36,839 INFO engine.generative.engine: sd-cli:   |########################################          | 177/226 -   2.48GB/s[K
+2026-10-31 20:32:36,840 INFO engine.generative.engine: sd-cli:   |##################################################| 226/226 -   1.86GB/s[K
+2026-10-31 20:32:36,841 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.41s (read: 0.28s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 20:32:37,753 INFO engine.generative.engine: sd-cli:   |##########################                        | 112/218 -   1.75GB/s[K
+2026-10-31 20:32:37,753 INFO engine.generative.engine: sd-cli:   |##################################################| 218/218 -   1.83GB/s[K
+2026-10-31 20:32:37,753 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.41s (read: 0.35s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 20:32:38,591 INFO engine.generative.engine: sd-cli:   |###################################               | 150/218 -   2.31GB/s[K
+2026-10-31 20:32:38,592 INFO engine.generative.engine: sd-cli:   |##################################################| 218/218 -   1.80GB/s[K
+2026-10-31 20:32:38,593 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.41s (read: 0.30s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 20:32:40,714 INFO engine.generative.engine: sd-cli:   |########################################          | 172/220 -   2.58GB/s[K
+2026-10-31 20:32:40,716 INFO engine.generative.engine: sd-cli:   |##################################################| 220/220 -   1.84GB/s[K
+2026-10-31 20:32:40,716 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.41s (read: 0.27s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 20:32:41,386 INFO engine.generative.engine: sd-cli:   |##################################################| 58/58 - 353.60MB/s[K
+2026-10-31 20:32:41,387 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.20s (read: 0.03s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 20:32:41,838 INFO engine.generative.engine: sd-cli:   |##################################################| 58/58 - 304.59MB/s[K
+2026-10-31 20:32:41,838 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 20:32:42,169 INFO engine.generative.engine: sd-cli:   |##################################################| 60/60 - 327.27MB/s[K
+2026-10-31 20:32:42,169 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.20s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 20:32:42,499 INFO engine.generative.engine: sd-cli:   |##################################################| 12/12 -  39.84MB/s[K
+2026-10-31 20:32:42,500 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.00s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 20:32:42,845 INFO engine.generative.engine: sd-cli:   |##################################################| 12/12 -  30.15MB/s[K
+2026-10-31 20:32:42,846 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.00s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 20:32:43,109 INFO engine.generative.engine: sd-cli:   |##################################################| 12/12 -  30.43MB/s[K
+2026-10-31 20:32:43,109 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.00s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 20:32:43,187 INFO engine.generative.engine: sd-cli:   |##################################################| 4/4 -   1.45MB/s[K
+2026-10-31 20:32:43,187 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.02s (read: 0.00s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 20:32:47,448 INFO engine.generative.engine: sd-cli:   |===>                                              |  1/16 -   9.64s/it - ETA 02:24[K
+2026-10-31 20:32:51,038 INFO engine.generative.engine: sd-cli:   |======>                                           |  2/16 -   4.23s/it - ETA 01:37[K
+2026-10-31 20:32:55,179 INFO engine.generative.engine: sd-cli:   |=========>                                        |  3/16 -   3.59s/it - ETA 01:15[K
+2026-10-31 20:32:59,374 INFO engine.generative.engine: sd-cli:   |============>                                     |  4/16 -   4.14s/it - ETA 01:04[K
+2026-10-31 20:33:03,005 INFO engine.generative.engine: sd-cli:   |===============>                                  |  5/16 -   4.19s/it - ETA 00:56[K
+2026-10-31 20:33:07,144 INFO engine.generative.engine: sd-cli:   |==================>                               |  6/16 -   3.63s/it - ETA 00:49[K
+2026-10-31 20:33:11,319 INFO engine.generative.engine: sd-cli:   |=====================>                            |  7/16 -   4.14s/it - ETA 00:43[K
+2026-10-31 20:33:14,967 INFO engine.generative.engine: sd-cli:   |=========================>                        |  8/16 -   4.17s/it - ETA 00:37[K
+2026-10-31 20:33:19,108 INFO engine.generative.engine: sd-cli:   |============================>                     |  9/16 -   3.65s/it - ETA 00:32[K
+2026-10-31 20:33:23,305 INFO engine.generative.engine: sd-cli:   |===============================>                  | 10/16 -   4.14s/it - ETA 00:27[K
+2026-10-31 20:33:26,953 INFO engine.generative.engine: sd-cli:   |==================================>               | 11/16 -   4.20s/it - ETA 00:22[K
+2026-10-31 20:33:31,128 INFO engine.generative.engine: sd-cli:   |=====================================>            | 12/16 -   3.65s/it - ETA 00:17[K
+2026-10-31 20:33:35,297 INFO engine.generative.engine: sd-cli:   |========================================>         | 13/16 -   4.18s/it - ETA 00:13[K
+2026-10-31 20:33:38,936 INFO engine.generative.engine: sd-cli:   |===========================================>      | 14/16 -   4.17s/it - ETA 00:08[K
+2026-10-31 20:33:43,116 INFO engine.generative.engine: sd-cli:   |==============================================>   | 15/16 -   3.64s/it - ETA 00:04[K
+2026-10-31 20:33:43,117 INFO engine.generative.engine: sd-cli:   |==================================================| 16/16 -   4.18s/it[K
+2026-10-31 20:33:43,160 INFO engine.generative.engine: sd-cli: [I] sampling completed, taking 69.58s --- image.cpp:953
+2026-10-31 20:33:43,160 INFO engine.generative.engine: sd-cli: [I] generating 1 latent images completed, taking 69.58s --- image.cpp:967
+2026-10-31 20:33:43,161 INFO engine.generative.engine: sd-cli: [I] decoding 1 latents --- image.cpp:605
+2026-10-31 20:33:43,161 INFO engine.generative.engine: sd-cli: [I] vae build cached graph cut plan done (taking 1 ms) --- ggml_graph_cut.cpp:1034
+2026-10-31 20:33:43,397 INFO engine.generative.engine: sd-cli:   |##################################################| 140/140 - 435.00MB/s[K
+2026-10-31 20:33:43,397 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.22s (read: 0.03s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 20:33:45,965 INFO engine.generative.engine: sd-cli: [I] latent 1 decoded, taking 2.81s --- image.cpp:671
+2026-10-31 20:33:45,965 INFO engine.generative.engine: sd-cli: [I] decode_first_stage completed, taking 2.81s --- image.cpp:675
+2026-10-31 20:33:45,966 INFO engine.generative.engine: sd-cli: [I] generate_image completed in 77.14s --- image.cpp:1140
+2026-10-31 20:33:46,295 INFO engine.generative.engine: sd-cli: [I] save result image 0 to 'C:\LocalAI\generated_images\image_20261031_203228_941000.png' (success) --- main.cpp:495
+2026-10-31 20:33:46,295 INFO engine.generative.engine: sd-cli: [I] 1/1 images saved --- main.cpp:571
+2026-10-31 21:21:31,014 INFO engine.generative.engine: Image generation command (flux3): C:\LocalAI\engine\generative\bin\sd-cli.exe --mode img_gen --diffusion-model C:\LLM\flux3-image-klein-Q3_K_gguf\flux3-image-klein-Q3_K.gguf --llm C:\LLM\flux3-image-klein-Q3_K_gguf\Qwen3VL-4B-Instruct-Q4_K_M.gguf --vae C:\LLM\flux3-image-klein-Q3_K_gguf\ae.safetensors --backend diffusion=vulkan0,te=cpu,vae=vulkan0 --max-vram vulkan0=2.7 --auto-fit on --cfg-scale 1.0 --sampling-method euler --offload-to-cpu --vae-tiling --threads 0 --rng cpu --prompt-file C:\LocalAI\generated_images\localai-9qknplpv.prompt.txt --negative-prompt-file C:\LocalAI\generated_images\localai-piguz25v.negative-prompt.txt --width 512 --height 512 --steps 16 --seed 42 --output C:\LocalAI\generated_images\image_20261031_212130_533300.png
+2026-10-31 21:21:31,073 INFO engine.generative.engine: sd-cli: ggml_vulkan: Found 1 Vulkan devices:
+2026-10-31 21:21:31,074 INFO engine.generative.engine: sd-cli: ggml_vulkan: 0 = AMD Radeon RX 6400 (AMD proprietary driver) | uma: 0 | fp16: 1 | bf16: 0 | fp4: 0 | warp size: 32 | shared memory: 32768 | int dot: 1 | matrix cores: none
+2026-10-31 21:21:31,074 INFO engine.generative.engine: sd-cli: load_backend: loaded Vulkan backend from C:\LocalAI\engine\generative\bin\ggml-vulkan.dll
+2026-10-31 21:21:31,085 INFO engine.generative.engine: sd-cli: load_backend: loaded CPU backend from C:\LocalAI\engine\generative\bin\ggml-cpu-haswell.dll
+2026-10-31 21:21:31,086 INFO engine.generative.engine: sd-cli: [I] loading diffusion model from 'C:\LLM\flux3-image-klein-Q3_K_gguf\flux3-image-klein-Q3_K.gguf' --- diffusion_engine.cpp:692
+2026-10-31 21:21:31,086 INFO engine.generative.engine: sd-cli: [I] load C:\LLM\flux3-image-klein-Q3_K_gguf\flux3-image-klein-Q3_K.gguf using gguf format --- model_loader.cpp:216
+2026-10-31 21:21:31,088 INFO engine.generative.engine: sd-cli: [I] loading llm from 'C:\LLM\flux3-image-klein-Q3_K_gguf\Qwen3VL-4B-Instruct-Q4_K_M.gguf' --- diffusion_engine.cpp:749
+2026-10-31 21:21:31,088 INFO engine.generative.engine: sd-cli: [I] load C:\LLM\flux3-image-klein-Q3_K_gguf\Qwen3VL-4B-Instruct-Q4_K_M.gguf using gguf format --- model_loader.cpp:216
+2026-10-31 21:21:31,140 INFO engine.generative.engine: sd-cli: [I] loading vae from 'C:\LLM\flux3-image-klein-Q3_K_gguf\ae.safetensors' --- diffusion_engine.cpp:763
+2026-10-31 21:21:31,141 INFO engine.generative.engine: sd-cli: [I] load C:\LLM\flux3-image-klein-Q3_K_gguf\ae.safetensors using safetensors format --- model_loader.cpp:222
+2026-10-31 21:21:31,150 INFO engine.generative.engine: sd-cli: [I] Version: Flux.3 Image Klein  --- diffusion_engine.cpp:975
+2026-10-31 21:21:31,175 INFO engine.generative.engine: sd-cli: [I] Weight type stat:                      f32: 395  |    q3_K: 258  |    q4_K: 216  |    q6_K: 37   |     i32: 1    |    bf16: 101   --- diffusion_engine.cpp:1548
+2026-10-31 21:21:31,175 INFO engine.generative.engine: sd-cli: [I] Conditioner weight type stat:          f32: 145  |    q4_K: 216  |    q6_K: 37    --- diffusion_engine.cpp:1549
+2026-10-31 21:21:31,175 INFO engine.generative.engine: sd-cli: [I] Diffusion model weight type stat:     q3_K: 258  |    bf16: 101   --- diffusion_engine.cpp:1550
+2026-10-31 21:21:31,175 INFO engine.generative.engine: sd-cli: [I] VAE weight type stat:                  f32: 250  |     i32: 1     --- diffusion_engine.cpp:1551
+2026-10-31 21:21:31,395 INFO engine.generative.engine: sd-cli: [I] using VAE for encoding / decoding --- model_builders.cpp:210
+2026-10-31 21:21:31,395 INFO engine.generative.engine: sd-cli: [I] vae decoder: ch = 128 --- auto_encoder_kl.hpp:529
+2026-10-31 21:21:31,395 INFO engine.generative.engine: sd-cli: [I] flash attention auto: CPU -> on (CPU) --- flash_attn.cpp:66
+2026-10-31 21:21:31,630 INFO engine.generative.engine: sd-cli: [I] flash attention auto: Vulkan0 -> off (probe: normal 1.835 ms, flash 31.107 ms) --- flash_attn.cpp:95
+2026-10-31 21:21:31,636 INFO engine.generative.engine: sd-cli: [W] conv2d direct auto: Vulkan0 -> off (probe output check failed) --- conv_direct.cpp:79
+2026-10-31 21:21:31,642 INFO engine.generative.engine: sd-cli: [W] conv3d direct auto: Vulkan0 -> off (probe output check failed) --- conv_direct.cpp:79
+2026-10-31 21:21:31,643 INFO engine.generative.engine: sd-cli: [I] total params memory size = 5219.39MB (VRAM 0.00MB, RAM 5219.39MB): text_encoders 2375.91MB(RAM), diffusion_model 2683.05MB(RAM), vae 160.43MB(RAM), controlnet 0.00MB(N/A), extensions 0.00MB(N/A) --- diffusion_engine.cpp:1438
+2026-10-31 21:21:31,643 INFO engine.generative.engine: sd-cli: [I] running in Flux.3 FLOW mode --- diffusion_engine.cpp:1488
+2026-10-31 21:21:31,644 INFO engine.generative.engine: sd-cli: [I] generate_image 512x512 --- image.cpp:869
+2026-10-31 21:21:31,647 INFO engine.generative.engine: sd-cli: [I] Using 'flux2' preset for reference images --- diffusion_engine.cpp:3103
+2026-10-31 21:21:31,647 INFO engine.generative.engine: sd-cli: [I] sampling using Euler method --- request.cpp:477
+2026-10-31 21:21:31,652 INFO engine.generative.engine: sd-cli: [I] qwen3vl build cached graph cut plan done (taking 2 ms) --- ggml_graph_cut.cpp:1034
+2026-10-31 21:21:32,077 INFO engine.generative.engine: sd-cli:   |############                                      |  83/353 -   1.80GB/s[K
+2026-10-31 21:21:32,283 INFO engine.generative.engine: sd-cli:   |#######################                           | 162/353 -   1.87GB/s[K
+2026-10-31 21:21:32,489 INFO engine.generative.engine: sd-cli:   |#####################################             | 258/353 -   2.45GB/s[K
+2026-10-31 21:21:32,489 INFO engine.generative.engine: sd-cli:   |##################################################| 353/353 -   2.50GB/s[K
+2026-10-31 21:21:32,489 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.83s (read: 0.83s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:21:34,099 INFO engine.generative.engine: sd-cli: [I] get_learned_condition completed, taking 2.45s --- image.cpp:580
+2026-10-31 21:21:34,100 INFO engine.generative.engine: sd-cli: [I] generating image: 1/1 - seed 42 --- image.cpp:920
+2026-10-31 21:21:34,109 INFO engine.generative.engine: sd-cli: [I] flux3 build cached graph cut plan done (taking 2 ms) --- ggml_graph_cut.cpp:1034
+2026-10-31 21:21:34,338 INFO engine.generative.engine: sd-cli:   |##################################################| 14/14 - 682.58MB/s[K
+2026-10-31 21:21:34,339 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.05s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:21:34,731 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 239.40MB/s[K
+2026-10-31 21:21:34,731 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:21:35,121 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 245.24MB/s[K
+2026-10-31 21:21:35,121 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.20s (read: 0.03s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:21:35,475 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 236.03MB/s[K
+2026-10-31 21:21:35,476 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:21:35,832 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 232.75MB/s[K
+2026-10-31 21:21:35,833 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.22s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:21:36,192 INFO engine.generative.engine: sd-cli:   |##################################################| 10/10 -   1.08GB/s[K
+2026-10-31 21:21:36,193 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.20s (read: 0.07s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:21:36,599 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 248.88MB/s[K
+2026-10-31 21:21:36,600 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.20s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:21:36,864 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 242.87MB/s[K
+2026-10-31 21:21:36,864 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:21:37,129 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 236.03MB/s[K
+2026-10-31 21:21:37,130 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.04s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:21:37,380 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 246.44MB/s[K
+2026-10-31 21:21:37,381 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.20s (read: 0.03s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:21:37,646 INFO engine.generative.engine: sd-cli:   |##################################################| 10/10 - 772.07MB/s[K
+2026-10-31 21:21:37,646 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.06s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:21:38,006 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 246.44MB/s[K
+2026-10-31 21:21:38,007 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.20s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:21:38,381 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 242.87MB/s[K
+2026-10-31 21:21:38,382 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.03s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:21:38,740 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 251.37MB/s[K
+2026-10-31 21:21:38,741 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.20s (read: 0.03s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:21:39,115 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 238.27MB/s[K
+2026-10-31 21:21:39,116 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:21:39,491 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 240.55MB/s[K
+2026-10-31 21:21:39,492 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.03s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:21:39,865 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 242.87MB/s[K
+2026-10-31 21:21:39,865 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:21:40,225 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 247.65MB/s[K
+2026-10-31 21:21:40,226 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.20s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:21:40,587 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 246.44MB/s[K
+2026-10-31 21:21:40,588 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.20s (read: 0.03s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:21:40,960 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 237.14MB/s[K
+2026-10-31 21:21:40,961 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:21:41,336 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 238.27MB/s[K
+2026-10-31 21:21:41,337 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:21:41,699 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 242.87MB/s[K
+2026-10-31 21:21:41,700 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.03s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:21:42,074 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 237.14MB/s[K
+2026-10-31 21:21:42,075 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:21:42,438 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 250.12MB/s[K
+2026-10-31 21:21:42,438 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.20s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:21:42,813 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 236.03MB/s[K
+2026-10-31 21:21:42,813 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:21:43,172 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 250.12MB/s[K
+2026-10-31 21:21:43,172 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.20s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:21:43,546 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 236.03MB/s[K
+2026-10-31 21:21:43,547 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:21:43,921 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 242.87MB/s[K
+2026-10-31 21:21:43,923 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:21:44,297 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 239.40MB/s[K
+2026-10-31 21:21:44,297 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:21:44,655 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 250.12MB/s[K
+2026-10-31 21:21:44,656 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.20s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:21:45,016 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 245.24MB/s[K
+2026-10-31 21:21:45,016 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:21:45,390 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 239.40MB/s[K
+2026-10-31 21:21:45,391 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:21:45,751 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 248.88MB/s[K
+2026-10-31 21:21:45,751 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.20s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:21:46,219 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 240.55MB/s[K
+2026-10-31 21:21:46,220 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:21:46,594 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 241.70MB/s[K
+2026-10-31 21:21:46,595 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:21:46,968 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 240.55MB/s[K
+2026-10-31 21:21:46,969 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:21:47,342 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 240.55MB/s[K
+2026-10-31 21:21:47,343 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.03s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:21:47,718 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 244.05MB/s[K
+2026-10-31 21:21:47,719 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:21:47,909 INFO engine.generative.engine: sd-cli:   |##################################################| 2/2 -   1.20GB/s[K
+2026-10-31 21:21:47,909 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.03s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:21:52,660 INFO engine.generative.engine: sd-cli:   |===>                                              |  1/16 -  13.95s/it - ETA 03:29[K
+2026-10-31 21:21:57,345 INFO engine.generative.engine: sd-cli:   |======>                                           |  2/16 -   4.60s/it - ETA 02:09[K
+2026-10-31 21:22:01,954 INFO engine.generative.engine: sd-cli:   |=========>                                        |  3/16 -   4.68s/it - ETA 01:40[K
+2026-10-31 21:22:06,585 INFO engine.generative.engine: sd-cli:   |============>                                     |  4/16 -   4.61s/it - ETA 01:23[K
+2026-10-31 21:22:11,191 INFO engine.generative.engine: sd-cli:   |===============>                                  |  5/16 -   4.63s/it - ETA 01:11[K
+2026-10-31 21:22:15,853 INFO engine.generative.engine: sd-cli:   |==================>                               |  6/16 -   4.61s/it - ETA 01:01[K
+2026-10-31 21:22:20,589 INFO engine.generative.engine: sd-cli:   |=====================>                            |  7/16 -   4.66s/it - ETA 00:53[K
+2026-10-31 21:22:25,345 INFO engine.generative.engine: sd-cli:   |=========================>                        |  8/16 -   4.74s/it - ETA 00:46[K
+2026-10-31 21:22:30,079 INFO engine.generative.engine: sd-cli:   |============================>                     |  9/16 -   4.76s/it - ETA 00:39[K
+2026-10-31 21:22:34,772 INFO engine.generative.engine: sd-cli:   |===============================>                  | 10/16 -   4.73s/it - ETA 00:33[K
+2026-10-31 21:22:39,389 INFO engine.generative.engine: sd-cli:   |==================================>               | 11/16 -   4.69s/it - ETA 00:27[K
+2026-10-31 21:22:44,056 INFO engine.generative.engine: sd-cli:   |=====================================>            | 12/16 -   4.62s/it - ETA 00:21[K
+2026-10-31 21:22:48,782 INFO engine.generative.engine: sd-cli:   |========================================>         | 13/16 -   4.67s/it - ETA 00:16[K
+2026-10-31 21:22:53,372 INFO engine.generative.engine: sd-cli:   |===========================================>      | 14/16 -   4.73s/it - ETA 00:10[K
+2026-10-31 21:22:58,043 INFO engine.generative.engine: sd-cli:   |==============================================>   | 15/16 -   4.59s/it - ETA 00:05[K
+2026-10-31 21:22:58,044 INFO engine.generative.engine: sd-cli:   |==================================================| 16/16 -   4.67s/it[K
+2026-10-31 21:22:58,092 INFO engine.generative.engine: sd-cli: [I] sampling completed, taking 83.99s --- image.cpp:953
+2026-10-31 21:22:58,092 INFO engine.generative.engine: sd-cli: [I] generating 1 latent images completed, taking 83.99s --- image.cpp:967
+2026-10-31 21:22:58,092 INFO engine.generative.engine: sd-cli: [I] decoding 1 latents --- image.cpp:605
+2026-10-31 21:22:58,093 INFO engine.generative.engine: sd-cli: [I] vae build cached graph cut plan done (taking 0 ms) --- ggml_graph_cut.cpp:1034
+2026-10-31 21:22:58,315 INFO engine.generative.engine: sd-cli:   |##################################################| 140/140 - 901.36MB/s[K
+2026-10-31 21:22:58,315 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.06s, memcpy: 0.00s, convert: 0.02s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:22:59,302 INFO engine.generative.engine: sd-cli:   |=====>                                            | 1/9 -   1.27it/s[K
+2026-10-31 21:22:59,722 INFO engine.generative.engine: sd-cli:   |===========>                                      | 2/9 -   2.38it/s[K
+2026-10-31 21:23:00,141 INFO engine.generative.engine: sd-cli:   |================>                                 | 3/9 -   2.39it/s[K
+2026-10-31 21:23:00,562 INFO engine.generative.engine: sd-cli:   |======================>                           | 4/9 -   2.39it/s[K
+2026-10-31 21:23:00,982 INFO engine.generative.engine: sd-cli:   |===========================>                      | 5/9 -   2.38it/s[K
+2026-10-31 21:23:01,403 INFO engine.generative.engine: sd-cli:   |=================================>                | 6/9 -   2.39it/s[K
+2026-10-31 21:23:01,821 INFO engine.generative.engine: sd-cli:   |======================================>           | 7/9 -   2.37it/s[K
+2026-10-31 21:23:02,243 INFO engine.generative.engine: sd-cli:   |============================================>     | 8/9 -   2.39it/s[K
+2026-10-31 21:23:02,243 INFO engine.generative.engine: sd-cli:   |==================================================| 9/9 -   2.38it/s[K
+2026-10-31 21:23:02,253 INFO engine.generative.engine: sd-cli: [I] latent 1 decoded, taking 4.16s --- image.cpp:671
+2026-10-31 21:23:02,254 INFO engine.generative.engine: sd-cli: [I] decode_first_stage completed, taking 4.16s --- image.cpp:675
+2026-10-31 21:23:02,254 INFO engine.generative.engine: sd-cli: [I] generate_image completed in 90.61s --- image.cpp:1140
+2026-10-31 21:23:02,525 INFO engine.generative.engine: sd-cli: [I] save result image 0 to 'C:\LocalAI\generated_images\image_20261031_212130_533300.png' (success) --- main.cpp:495
+2026-10-31 21:23:02,525 INFO engine.generative.engine: sd-cli: [I] 1/1 images saved --- main.cpp:571
+2026-10-31 21:26:03,183 ERROR app.image_generation: Image generation failed
+Traceback (most recent call last):
+  File "C:\LocalAI\app\image_generation.py", line 46, in run
+    self.engine.generate(
+    ~~~~~~~~~~~~~~~~~~~~^
+        self.model_path, self.prompt, self.output_path,
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        progress=self.status.emit, cancelled=self.stop_event.is_set,
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        **self.options,
+        ^^^^^^^^^^^^^^^
+    )
+    ^
+  File "C:\LocalAI\engine\generative\engine.py", line 311, in generate
+    raise GenerativeModelError("Ширина и высота должны быть не меньше 64 и кратны 8.")
+engine.generative.engine.GenerativeModelError: Ширина и высота должны быть не меньше 64 и кратны 8.
+2026-10-31 21:27:00,377 INFO engine.generative.engine: Image generation command (flux3): C:\LocalAI\engine\generative\bin\sd-cli.exe --mode img_gen --diffusion-model C:\LLM\flux3-image-klein-Q3_K_gguf\flux3-image-klein-Q3_K.gguf --llm C:\LLM\flux3-image-klein-Q3_K_gguf\Qwen3VL-4B-Instruct-Q4_K_M.gguf --vae C:\LLM\flux3-image-klein-Q3_K_gguf\ae.safetensors --backend diffusion=vulkan0,te=cpu,vae=vulkan0 --max-vram vulkan0=2.7 --auto-fit on --cfg-scale 1.0 --sampling-method euler --offload-to-cpu --vae-tiling --threads 0 --rng cpu --prompt-file C:\LocalAI\generated_images\localai-pe19r8xx.prompt.txt --negative-prompt-file C:\LocalAI\generated_images\localai-qps1s23v.negative-prompt.txt --width 1024 --height 1584 --steps 16 --seed 42 --output C:\LocalAI\generated_images\image_20261031_212700_139800.png
+2026-10-31 21:27:00,437 INFO engine.generative.engine: sd-cli: ggml_vulkan: Found 1 Vulkan devices:
+2026-10-31 21:27:00,437 INFO engine.generative.engine: sd-cli: ggml_vulkan: 0 = AMD Radeon RX 6400 (AMD proprietary driver) | uma: 0 | fp16: 1 | bf16: 0 | fp4: 0 | warp size: 32 | shared memory: 32768 | int dot: 1 | matrix cores: none
+2026-10-31 21:27:00,438 INFO engine.generative.engine: sd-cli: load_backend: loaded Vulkan backend from C:\LocalAI\engine\generative\bin\ggml-vulkan.dll
+2026-10-31 21:27:00,449 INFO engine.generative.engine: sd-cli: load_backend: loaded CPU backend from C:\LocalAI\engine\generative\bin\ggml-cpu-haswell.dll
+2026-10-31 21:27:00,449 INFO engine.generative.engine: sd-cli: [I] loading diffusion model from 'C:\LLM\flux3-image-klein-Q3_K_gguf\flux3-image-klein-Q3_K.gguf' --- diffusion_engine.cpp:692
+2026-10-31 21:27:00,449 INFO engine.generative.engine: sd-cli: [I] load C:\LLM\flux3-image-klein-Q3_K_gguf\flux3-image-klein-Q3_K.gguf using gguf format --- model_loader.cpp:216
+2026-10-31 21:27:00,451 INFO engine.generative.engine: sd-cli: [I] loading llm from 'C:\LLM\flux3-image-klein-Q3_K_gguf\Qwen3VL-4B-Instruct-Q4_K_M.gguf' --- diffusion_engine.cpp:749
+2026-10-31 21:27:00,452 INFO engine.generative.engine: sd-cli: [I] load C:\LLM\flux3-image-klein-Q3_K_gguf\Qwen3VL-4B-Instruct-Q4_K_M.gguf using gguf format --- model_loader.cpp:216
+2026-10-31 21:27:00,504 INFO engine.generative.engine: sd-cli: [I] loading vae from 'C:\LLM\flux3-image-klein-Q3_K_gguf\ae.safetensors' --- diffusion_engine.cpp:763
+2026-10-31 21:27:00,505 INFO engine.generative.engine: sd-cli: [I] load C:\LLM\flux3-image-klein-Q3_K_gguf\ae.safetensors using safetensors format --- model_loader.cpp:222
+2026-10-31 21:27:00,513 INFO engine.generative.engine: sd-cli: [I] Version: Flux.3 Image Klein  --- diffusion_engine.cpp:975
+2026-10-31 21:27:00,538 INFO engine.generative.engine: sd-cli: [I] Weight type stat:                      f32: 395  |    q3_K: 258  |    q4_K: 216  |    q6_K: 37   |     i32: 1    |    bf16: 101   --- diffusion_engine.cpp:1548
+2026-10-31 21:27:00,538 INFO engine.generative.engine: sd-cli: [I] Conditioner weight type stat:          f32: 145  |    q4_K: 216  |    q6_K: 37    --- diffusion_engine.cpp:1549
+2026-10-31 21:27:00,538 INFO engine.generative.engine: sd-cli: [I] Diffusion model weight type stat:     q3_K: 258  |    bf16: 101   --- diffusion_engine.cpp:1550
+2026-10-31 21:27:00,539 INFO engine.generative.engine: sd-cli: [I] VAE weight type stat:                  f32: 250  |     i32: 1     --- diffusion_engine.cpp:1551
+2026-10-31 21:27:00,757 INFO engine.generative.engine: sd-cli: [I] using VAE for encoding / decoding --- model_builders.cpp:210
+2026-10-31 21:27:00,757 INFO engine.generative.engine: sd-cli: [I] vae decoder: ch = 128 --- auto_encoder_kl.hpp:529
+2026-10-31 21:27:00,757 INFO engine.generative.engine: sd-cli: [I] flash attention auto: CPU -> on (CPU) --- flash_attn.cpp:66
+2026-10-31 21:27:01,023 INFO engine.generative.engine: sd-cli: [I] flash attention auto: Vulkan0 -> off (probe: normal 2.500 ms, flash 31.216 ms) --- flash_attn.cpp:95
+2026-10-31 21:27:01,028 INFO engine.generative.engine: sd-cli: [W] conv2d direct auto: Vulkan0 -> off (probe output check failed) --- conv_direct.cpp:79
+2026-10-31 21:27:01,034 INFO engine.generative.engine: sd-cli: [W] conv3d direct auto: Vulkan0 -> off (probe output check failed) --- conv_direct.cpp:79
+2026-10-31 21:27:01,034 INFO engine.generative.engine: sd-cli: [I] total params memory size = 5219.39MB (VRAM 0.00MB, RAM 5219.39MB): text_encoders 2375.91MB(RAM), diffusion_model 2683.05MB(RAM), vae 160.43MB(RAM), controlnet 0.00MB(N/A), extensions 0.00MB(N/A) --- diffusion_engine.cpp:1438
+2026-10-31 21:27:01,034 INFO engine.generative.engine: sd-cli: [I] running in Flux.3 FLOW mode --- diffusion_engine.cpp:1488
+2026-10-31 21:27:01,036 INFO engine.generative.engine: sd-cli: [I] generate_image 1024x1584 --- image.cpp:869
+2026-10-31 21:27:01,038 INFO engine.generative.engine: sd-cli: [I] Using 'flux2' preset for reference images --- diffusion_engine.cpp:3103
+2026-10-31 21:27:01,039 INFO engine.generative.engine: sd-cli: [I] sampling using Euler method --- request.cpp:477
+2026-10-31 21:27:01,057 INFO engine.generative.engine: sd-cli: [I] qwen3vl build cached graph cut plan done (taking 2 ms) --- ggml_graph_cut.cpp:1034
+2026-10-31 21:27:01,479 INFO engine.generative.engine: sd-cli:   |############                                      |  83/353 -   1.79GB/s[K
+2026-10-31 21:27:01,685 INFO engine.generative.engine: sd-cli:   |#######################                           | 162/353 -   1.88GB/s[K
+2026-10-31 21:27:01,890 INFO engine.generative.engine: sd-cli:   |#####################################             | 258/353 -   2.46GB/s[K
+2026-10-31 21:27:01,890 INFO engine.generative.engine: sd-cli:   |##################################################| 353/353 -   2.51GB/s[K
+2026-10-31 21:27:01,891 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.83s (read: 0.82s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:27:03,430 INFO engine.generative.engine: sd-cli: [I] get_learned_condition completed, taking 2.38s --- image.cpp:580
+2026-10-31 21:27:03,431 INFO engine.generative.engine: sd-cli: [I] generating image: 1/1 - seed 42 --- image.cpp:920
+2026-10-31 21:27:03,465 INFO engine.generative.engine: sd-cli: [I] flux3 build cached graph cut plan done (taking 4 ms) --- ggml_graph_cut.cpp:1034
+2026-10-31 21:27:03,700 INFO engine.generative.engine: sd-cli:   |##################################################| 14/14 - 669.88MB/s[K
+2026-10-31 21:27:03,700 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.22s (read: 0.05s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:27:04,204 INFO engine.generative.engine: sd-cli: [W] ggml: ggml_vulkan: Failed to allocate pinned memory
+2026-10-31 21:27:04,421 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 241.70MB/s[K
+2026-10-31 21:27:04,421 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:27:12,137 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 246.44MB/s[K
+2026-10-31 21:27:12,137 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.20s (read: 0.03s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:27:32,950 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 246.44MB/s[K
+2026-10-31 21:27:32,950 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.20s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:27:42,070 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 246.44MB/s[K
+2026-10-31 21:27:42,070 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.20s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:27:49,728 INFO engine.generative.engine: sd-cli:   |##################################################| 10/10 -   1.06GB/s[K
+2026-10-31 21:27:49,729 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.07s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:27:55,890 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 247.65MB/s[K
+2026-10-31 21:27:55,891 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.20s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:27:56,169 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 244.05MB/s[K
+2026-10-31 21:27:56,170 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.03s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:27:56,433 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 239.40MB/s[K
+2026-10-31 21:27:56,434 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:27:56,697 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 244.05MB/s[K
+2026-10-31 21:27:56,698 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:27:56,974 INFO engine.generative.engine: sd-cli:   |##################################################| 10/10 - 732.75MB/s[K
+2026-10-31 21:27:56,974 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.22s (read: 0.05s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:27:57,759 INFO engine.generative.engine: sd-cli: [W] ggml: ggml_vulkan: Failed to allocate pinned memory
+2026-10-31 21:27:57,980 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 236.03MB/s[K
+2026-10-31 21:27:57,980 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.03s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:28:05,442 INFO engine.generative.engine: sd-cli: [W] ggml: ggml_vulkan: Failed to allocate pinned memory
+2026-10-31 21:28:05,670 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 246.44MB/s[K
+2026-10-31 21:28:05,670 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.20s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:28:12,473 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 238.27MB/s[K
+2026-10-31 21:28:12,474 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:28:18,438 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 250.12MB/s[K
+2026-10-31 21:28:18,439 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.20s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:28:24,244 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 233.83MB/s[K
+2026-10-31 21:28:24,245 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.22s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:28:30,070 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 241.70MB/s[K
+2026-10-31 21:28:30,070 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:28:35,789 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 250.12MB/s[K
+2026-10-31 21:28:35,789 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.20s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:28:41,618 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 244.05MB/s[K
+2026-10-31 21:28:41,618 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:28:47,351 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 233.83MB/s[K
+2026-10-31 21:28:47,351 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.22s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:28:53,134 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 236.03MB/s[K
+2026-10-31 21:28:53,134 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:28:58,948 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 237.14MB/s[K
+2026-10-31 21:28:58,948 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:29:04,659 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 246.44MB/s[K
+2026-10-31 21:29:04,660 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.20s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:29:10,464 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 244.05MB/s[K
+2026-10-31 21:29:10,465 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:29:16,231 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 242.87MB/s[K
+2026-10-31 21:29:16,233 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:29:22,007 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 239.40MB/s[K
+2026-10-31 21:29:22,008 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:29:27,770 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 242.87MB/s[K
+2026-10-31 21:29:27,772 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:29:33,606 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 250.12MB/s[K
+2026-10-31 21:29:33,606 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.20s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:29:39,335 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 248.88MB/s[K
+2026-10-31 21:29:39,336 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.20s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:29:45,076 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 242.87MB/s[K
+2026-10-31 21:29:45,077 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:29:50,941 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 240.55MB/s[K
+2026-10-31 21:29:50,941 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:29:56,768 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 238.27MB/s[K
+2026-10-31 21:29:56,769 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:30:02,459 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 247.65MB/s[K
+2026-10-31 21:30:02,460 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.20s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:30:08,308 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 236.03MB/s[K
+2026-10-31 21:30:08,309 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:30:14,104 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 236.03MB/s[K
+2026-10-31 21:30:14,105 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:30:19,963 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 244.05MB/s[K
+2026-10-31 21:30:19,964 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:30:25,725 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 246.44MB/s[K
+2026-10-31 21:30:25,726 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.20s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:30:31,465 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 244.05MB/s[K
+2026-10-31 21:30:31,465 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:30:37,652 INFO engine.generative.engine: sd-cli:   |##################################################| 2/2 -   1.20GB/s[K
+2026-10-31 21:30:37,652 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.03s (read: 0.01s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:30:44,001 INFO engine.generative.engine: sd-cli:   |===>                                              |  1/16 - 219.92s/it - ETA 54:58[K[W] ggml: ggml_vulkan: Failed to allocate pinned memory
+2026-10-31 21:30:51,039 INFO engine.generative.engine: sd-cli: [W] ggml: ggml_vulkan: Failed to allocate pinned memory
+2026-10-31 21:31:11,749 ERROR app.image_generation: Image generation failed
+Traceback (most recent call last):
+  File "C:\LocalAI\app\image_generation.py", line 46, in run
+    self.engine.generate(
+    ~~~~~~~~~~~~~~~~~~~~^
+        self.model_path, self.prompt, self.output_path,
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        progress=self.status.emit, cancelled=self.stop_event.is_set,
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        **self.options,
+        ^^^^^^^^^^^^^^^
+    )
+    ^
+  File "C:\LocalAI\engine\generative\engine.py", line 358, in generate
+    raise GenerativeModelError("Генерация отменена пользователем.")
+engine.generative.engine.GenerativeModelError: Генерация отменена пользователем.
+2026-10-31 21:31:13,590 INFO engine.generative.engine: Image generation command (flux3): C:\LocalAI\engine\generative\bin\sd-cli.exe --mode img_gen --diffusion-model C:\LLM\flux3-image-klein-Q3_K_gguf\flux3-image-klein-Q3_K.gguf --llm C:\LLM\flux3-image-klein-Q3_K_gguf\Qwen3VL-4B-Instruct-Q4_K_M.gguf --vae C:\LLM\flux3-image-klein-Q3_K_gguf\ae.safetensors --backend diffusion=vulkan0,te=cpu,vae=vulkan0 --max-vram vulkan0=2.7 --auto-fit on --cfg-scale 1.0 --sampling-method euler --offload-to-cpu --vae-tiling --threads 0 --rng cpu --prompt-file C:\LocalAI\generated_images\localai-_mg7qj8v.prompt.txt --negative-prompt-file C:\LocalAI\generated_images\localai-nk90a0wz.negative-prompt.txt --width 1024 --height 1024 --steps 16 --seed 42 --output C:\LocalAI\generated_images\image_20261031_213113_591000.png
+2026-10-31 21:31:13,764 INFO engine.generative.engine: sd-cli: ggml_vulkan: Found 1 Vulkan devices:
+2026-10-31 21:31:13,764 INFO engine.generative.engine: sd-cli: ggml_vulkan: 0 = AMD Radeon RX 6400 (AMD proprietary driver) | uma: 0 | fp16: 1 | bf16: 0 | fp4: 0 | warp size: 32 | shared memory: 32768 | int dot: 1 | matrix cores: none
+2026-10-31 21:31:13,764 INFO engine.generative.engine: sd-cli: load_backend: loaded Vulkan backend from C:\LocalAI\engine\generative\bin\ggml-vulkan.dll
+2026-10-31 21:31:13,776 INFO engine.generative.engine: sd-cli: load_backend: loaded CPU backend from C:\LocalAI\engine\generative\bin\ggml-cpu-haswell.dll
+2026-10-31 21:31:13,776 INFO engine.generative.engine: sd-cli: [I] loading diffusion model from 'C:\LLM\flux3-image-klein-Q3_K_gguf\flux3-image-klein-Q3_K.gguf' --- diffusion_engine.cpp:692
+2026-10-31 21:31:13,776 INFO engine.generative.engine: sd-cli: [I] load C:\LLM\flux3-image-klein-Q3_K_gguf\flux3-image-klein-Q3_K.gguf using gguf format --- model_loader.cpp:216
+2026-10-31 21:31:13,778 INFO engine.generative.engine: sd-cli: [I] loading llm from 'C:\LLM\flux3-image-klein-Q3_K_gguf\Qwen3VL-4B-Instruct-Q4_K_M.gguf' --- diffusion_engine.cpp:749
+2026-10-31 21:31:13,779 INFO engine.generative.engine: sd-cli: [I] load C:\LLM\flux3-image-klein-Q3_K_gguf\Qwen3VL-4B-Instruct-Q4_K_M.gguf using gguf format --- model_loader.cpp:216
+2026-10-31 21:31:13,830 INFO engine.generative.engine: sd-cli: [I] loading vae from 'C:\LLM\flux3-image-klein-Q3_K_gguf\ae.safetensors' --- diffusion_engine.cpp:763
+2026-10-31 21:31:13,832 INFO engine.generative.engine: sd-cli: [I] load C:\LLM\flux3-image-klein-Q3_K_gguf\ae.safetensors using safetensors format --- model_loader.cpp:222
+2026-10-31 21:31:13,840 INFO engine.generative.engine: sd-cli: [I] Version: Flux.3 Image Klein  --- diffusion_engine.cpp:975
+2026-10-31 21:31:13,864 INFO engine.generative.engine: sd-cli: [I] Weight type stat:                      f32: 395  |    q3_K: 258  |    q4_K: 216  |    q6_K: 37   |     i32: 1    |    bf16: 101   --- diffusion_engine.cpp:1548
+2026-10-31 21:31:13,864 INFO engine.generative.engine: sd-cli: [I] Conditioner weight type stat:          f32: 145  |    q4_K: 216  |    q6_K: 37    --- diffusion_engine.cpp:1549
+2026-10-31 21:31:13,865 INFO engine.generative.engine: sd-cli: [I] Diffusion model weight type stat:     q3_K: 258  |    bf16: 101   --- diffusion_engine.cpp:1550
+2026-10-31 21:31:13,865 INFO engine.generative.engine: sd-cli: [I] VAE weight type stat:                  f32: 250  |     i32: 1     --- diffusion_engine.cpp:1551
+2026-10-31 21:31:14,081 INFO engine.generative.engine: sd-cli: [I] using VAE for encoding / decoding --- model_builders.cpp:210
+2026-10-31 21:31:14,081 INFO engine.generative.engine: sd-cli: [I] vae decoder: ch = 128 --- auto_encoder_kl.hpp:529
+2026-10-31 21:31:14,081 INFO engine.generative.engine: sd-cli: [I] flash attention auto: CPU -> on (CPU) --- flash_attn.cpp:66
+2026-10-31 21:31:14,313 INFO engine.generative.engine: sd-cli: [I] flash attention auto: Vulkan0 -> off (probe: normal 1.825 ms, flash 31.043 ms) --- flash_attn.cpp:95
+2026-10-31 21:31:14,318 INFO engine.generative.engine: sd-cli: [W] conv2d direct auto: Vulkan0 -> off (probe output check failed) --- conv_direct.cpp:79
+2026-10-31 21:31:14,324 INFO engine.generative.engine: sd-cli: [W] conv3d direct auto: Vulkan0 -> off (probe output check failed) --- conv_direct.cpp:79
+2026-10-31 21:31:14,325 INFO engine.generative.engine: sd-cli: [I] total params memory size = 5219.39MB (VRAM 0.00MB, RAM 5219.39MB): text_encoders 2375.91MB(RAM), diffusion_model 2683.05MB(RAM), vae 160.43MB(RAM), controlnet 0.00MB(N/A), extensions 0.00MB(N/A) --- diffusion_engine.cpp:1438
+2026-10-31 21:31:14,325 INFO engine.generative.engine: sd-cli: [I] running in Flux.3 FLOW mode --- diffusion_engine.cpp:1488
+2026-10-31 21:31:14,326 INFO engine.generative.engine: sd-cli: [I] generate_image 1024x1024 --- image.cpp:869
+2026-10-31 21:31:14,329 INFO engine.generative.engine: sd-cli: [I] Using 'flux2' preset for reference images --- diffusion_engine.cpp:3103
+2026-10-31 21:31:14,329 INFO engine.generative.engine: sd-cli: [I] sampling using Euler method --- request.cpp:477
+2026-10-31 21:31:14,342 INFO engine.generative.engine: sd-cli: [I] qwen3vl build cached graph cut plan done (taking 1 ms) --- ggml_graph_cut.cpp:1034
+2026-10-31 21:31:14,757 INFO engine.generative.engine: sd-cli:   |############                                      |  78/353 -   1.73GB/s[K
+2026-10-31 21:31:14,962 INFO engine.generative.engine: sd-cli:   |######################                            | 155/353 -   1.81GB/s[K
+2026-10-31 21:31:15,182 INFO engine.generative.engine: sd-cli:   |####################################              | 254/353 -   2.46GB/s[K
+2026-10-31 21:31:15,182 INFO engine.generative.engine: sd-cli:   |##################################################| 353/353 -   2.48GB/s[K
+2026-10-31 21:31:15,183 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.84s (read: 0.83s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:31:16,681 INFO engine.generative.engine: sd-cli: [I] get_learned_condition completed, taking 2.35s --- image.cpp:580
+2026-10-31 21:31:16,683 INFO engine.generative.engine: sd-cli: [I] generating image: 1/1 - seed 42 --- image.cpp:920
+2026-10-31 21:31:16,706 INFO engine.generative.engine: sd-cli: [I] flux3 build cached graph cut plan done (taking 3 ms) --- ggml_graph_cut.cpp:1034
+2026-10-31 21:31:16,926 INFO engine.generative.engine: sd-cli:   |##################################################| 14/14 - 712.99MB/s[K
+2026-10-31 21:31:16,927 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.20s (read: 0.05s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:31:17,889 INFO engine.generative.engine: sd-cli: [W] model manager memory on Vulkan0: reported free 449.86 MB / total 4080.00 MB, tracked weights 144.02 MB / other runtime 0.00 MB / current runtime 2262.00 MB --- model_manager.cpp:1788
+2026-10-31 21:31:17,889 INFO engine.generative.engine: sd-cli: [W] model manager cannot make enough memory available on Vulkan0: need 560.00 MB device / 2310.00 MB budget, available 449.86 MB device / 2620.78 MB budget --- model_manager.cpp:2018
+2026-10-31 21:31:17,890 INFO engine.generative.engine: sd-cli: [E] flux3 segment 1/39 (flux3.content_mode_blocks.image.0) failed during allocated capacity check --- ggml_runner.cpp:897
+2026-10-31 21:31:17,933 INFO engine.generative.engine: sd-cli: [E] diffusion model compute failed --- diffusion_engine.cpp:2655
+2026-10-31 21:31:17,933 INFO engine.generative.engine: sd-cli: [E] Diffusion model sampling failed --- diffusion_engine.cpp:2888
+2026-10-31 21:31:17,936 INFO engine.generative.engine: sd-cli: [E] sampling for image 1/1 failed after 1.25s --- image.cpp:961
+2026-10-31 21:31:17,937 INFO engine.generative.engine: sd-cli: [E] generate failed --- main.cpp:926
+2026-10-31 21:31:18,271 ERROR app.image_generation: Image generation failed
+Traceback (most recent call last):
+  File "C:\LocalAI\app\image_generation.py", line 46, in run
+    self.engine.generate(
+    ~~~~~~~~~~~~~~~~~~~~^
+        self.model_path, self.prompt, self.output_path,
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        progress=self.status.emit, cancelled=self.stop_event.is_set,
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        **self.options,
+        ^^^^^^^^^^^^^^^
+    )
+    ^
+  File "C:\LocalAI\engine\generative\engine.py", line 378, in generate
+    raise GenerativeModelError(
+        f"stable-diffusion.cpp завершился с кодом {process.returncode}.\n{log_tail}"
+    )
+engine.generative.engine.GenerativeModelError: stable-diffusion.cpp завершился с кодом 1.
+[I] load C:\LLM\flux3-image-klein-Q3_K_gguf\ae.safetensors using safetensors format --- model_loader.cpp:222
+[I] Version: Flux.3 Image Klein  --- diffusion_engine.cpp:975
+[I] Weight type stat:                      f32: 395  |    q3_K: 258  |    q4_K: 216  |    q6_K: 37   |     i32: 1    |    bf16: 101   --- diffusion_engine.cpp:1548
+[I] Conditioner weight type stat:          f32: 145  |    q4_K: 216  |    q6_K: 37    --- diffusion_engine.cpp:1549
+[I] Diffusion model weight type stat:     q3_K: 258  |    bf16: 101   --- diffusion_engine.cpp:1550
+[I] VAE weight type stat:                  f32: 250  |     i32: 1     --- diffusion_engine.cpp:1551
+[I] using VAE for encoding / decoding --- model_builders.cpp:210
+[I] vae decoder: ch = 128 --- auto_encoder_kl.hpp:529
+[I] flash attention auto: CPU -> on (CPU) --- flash_attn.cpp:66
+[I] flash attention auto: Vulkan0 -> off (probe: normal 1.825 ms, flash 31.043 ms) --- flash_attn.cpp:95
+[W] conv2d direct auto: Vulkan0 -> off (probe output check failed) --- conv_direct.cpp:79
+[W] conv3d direct auto: Vulkan0 -> off (probe output check failed) --- conv_direct.cpp:79
+[I] total params memory size = 5219.39MB (VRAM 0.00MB, RAM 5219.39MB): text_encoders 2375.91MB(RAM), diffusion_model 2683.05MB(RAM), vae 160.43MB(RAM), controlnet 0.00MB(N/A), extensions 0.00MB(N/A) --- diffusion_engine.cpp:1438
+[I] running in Flux.3 FLOW mode --- diffusion_engine.cpp:1488
+[I] generate_image 1024x1024 --- image.cpp:869
+[I] Using 'flux2' preset for reference images --- diffusion_engine.cpp:3103
+[I] sampling using Euler method --- request.cpp:477
+[I] qwen3vl build cached graph cut plan done (taking 1 ms) --- ggml_graph_cut.cpp:1034
+  |############                                      |  78/353 -   1.73GB/s[K
+  |######################                            | 155/353 -   1.81GB/s[K
+  |####################################              | 254/353 -   2.46GB/s[K
+  |##################################################| 353/353 -   2.48GB/s[K
+[I] loading tensors completed, taking 0.84s (read: 0.83s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+[I] get_learned_condition completed, taking 2.35s --- image.cpp:580
+[I] generating image: 1/1 - seed 42 --- image.cpp:920
+[I] flux3 build cached graph cut plan done (taking 3 ms) --- ggml_graph_cut.cpp:1034
+  |##################################################| 14/14 - 712.99MB/s[K
+[I] loading tensors completed, taking 0.20s (read: 0.05s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+[W] model manager memory on Vulkan0: reported free 449.86 MB / total 4080.00 MB, tracked weights 144.02 MB / other runtime 0.00 MB / current runtime 2262.00 MB --- model_manager.cpp:1788
+[W] model manager cannot make enough memory available on Vulkan0: need 560.00 MB device / 2310.00 MB budget, available 449.86 MB device / 2620.78 MB budget --- model_manager.cpp:2018
+[E] flux3 segment 1/39 (flux3.content_mode_blocks.image.0) failed during allocated capacity check --- ggml_runner.cpp:897
+[E] diffusion model compute failed --- diffusion_engine.cpp:2655
+[E] Diffusion model sampling failed --- diffusion_engine.cpp:2888
+[E] sampling for image 1/1 failed after 1.25s --- image.cpp:961
+[E] generate failed --- main.cpp:926
+2026-10-31 21:31:43,979 INFO engine.generative.engine: Image generation command (flux3): C:\LocalAI\engine\generative\bin\sd-cli.exe --mode img_gen --diffusion-model C:\LLM\flux3-image-klein-Q3_K_gguf\flux3-image-klein-Q3_K.gguf --llm C:\LLM\flux3-image-klein-Q3_K_gguf\Qwen3VL-4B-Instruct-Q4_K_M.gguf --vae C:\LLM\flux3-image-klein-Q3_K_gguf\ae.safetensors --backend diffusion=vulkan0,te=cpu,vae=vulkan0 --max-vram vulkan0=2.7 --auto-fit on --cfg-scale 1.0 --sampling-method euler --offload-to-cpu --vae-tiling --threads 0 --rng cpu --prompt-file C:\LocalAI\generated_images\localai-7iqhxt_g.prompt.txt --negative-prompt-file C:\LocalAI\generated_images\localai-67rlbdgl.negative-prompt.txt --width 1024 --height 1024 --steps 16 --seed 42 --output C:\LocalAI\generated_images\image_20261031_213143_492400.png
+2026-10-31 21:31:44,153 INFO engine.generative.engine: sd-cli: ggml_vulkan: Found 1 Vulkan devices:
+2026-10-31 21:31:44,153 INFO engine.generative.engine: sd-cli: ggml_vulkan: 0 = AMD Radeon RX 6400 (AMD proprietary driver) | uma: 0 | fp16: 1 | bf16: 0 | fp4: 0 | warp size: 32 | shared memory: 32768 | int dot: 1 | matrix cores: none
+2026-10-31 21:31:44,154 INFO engine.generative.engine: sd-cli: load_backend: loaded Vulkan backend from C:\LocalAI\engine\generative\bin\ggml-vulkan.dll
+2026-10-31 21:31:44,165 INFO engine.generative.engine: sd-cli: load_backend: loaded CPU backend from C:\LocalAI\engine\generative\bin\ggml-cpu-haswell.dll
+2026-10-31 21:31:44,165 INFO engine.generative.engine: sd-cli: [I] loading diffusion model from 'C:\LLM\flux3-image-klein-Q3_K_gguf\flux3-image-klein-Q3_K.gguf' --- diffusion_engine.cpp:692
+2026-10-31 21:31:44,165 INFO engine.generative.engine: sd-cli: [I] load C:\LLM\flux3-image-klein-Q3_K_gguf\flux3-image-klein-Q3_K.gguf using gguf format --- model_loader.cpp:216
+2026-10-31 21:31:44,168 INFO engine.generative.engine: sd-cli: [I] loading llm from 'C:\LLM\flux3-image-klein-Q3_K_gguf\Qwen3VL-4B-Instruct-Q4_K_M.gguf' --- diffusion_engine.cpp:749
+2026-10-31 21:31:44,169 INFO engine.generative.engine: sd-cli: [I] load C:\LLM\flux3-image-klein-Q3_K_gguf\Qwen3VL-4B-Instruct-Q4_K_M.gguf using gguf format --- model_loader.cpp:216
+2026-10-31 21:31:44,224 INFO engine.generative.engine: sd-cli: [I] loading vae from 'C:\LLM\flux3-image-klein-Q3_K_gguf\ae.safetensors' --- diffusion_engine.cpp:763
+2026-10-31 21:31:44,226 INFO engine.generative.engine: sd-cli: [I] load C:\LLM\flux3-image-klein-Q3_K_gguf\ae.safetensors using safetensors format --- model_loader.cpp:222
+2026-10-31 21:31:44,234 INFO engine.generative.engine: sd-cli: [I] Version: Flux.3 Image Klein  --- diffusion_engine.cpp:975
+2026-10-31 21:31:44,259 INFO engine.generative.engine: sd-cli: [I] Weight type stat:                      f32: 395  |    q3_K: 258  |    q4_K: 216  |    q6_K: 37   |     i32: 1    |    bf16: 101   --- diffusion_engine.cpp:1548
+2026-10-31 21:31:44,260 INFO engine.generative.engine: sd-cli: [I] Conditioner weight type stat:          f32: 145  |    q4_K: 216  |    q6_K: 37    --- diffusion_engine.cpp:1549
+2026-10-31 21:31:44,260 INFO engine.generative.engine: sd-cli: [I] Diffusion model weight type stat:     q3_K: 258  |    bf16: 101   --- diffusion_engine.cpp:1550
+2026-10-31 21:31:44,260 INFO engine.generative.engine: sd-cli: [I] VAE weight type stat:                  f32: 250  |     i32: 1     --- diffusion_engine.cpp:1551
+2026-10-31 21:31:44,483 INFO engine.generative.engine: sd-cli: [I] using VAE for encoding / decoding --- model_builders.cpp:210
+2026-10-31 21:31:44,483 INFO engine.generative.engine: sd-cli: [I] vae decoder: ch = 128 --- auto_encoder_kl.hpp:529
+2026-10-31 21:31:44,483 INFO engine.generative.engine: sd-cli: [I] flash attention auto: CPU -> on (CPU) --- flash_attn.cpp:66
+2026-10-31 21:31:44,712 INFO engine.generative.engine: sd-cli: [I] flash attention auto: Vulkan0 -> off (probe: normal 1.787 ms, flash 29.608 ms) --- flash_attn.cpp:95
+2026-10-31 21:31:44,718 INFO engine.generative.engine: sd-cli: [W] conv2d direct auto: Vulkan0 -> off (probe output check failed) --- conv_direct.cpp:79
+2026-10-31 21:31:44,724 INFO engine.generative.engine: sd-cli: [W] conv3d direct auto: Vulkan0 -> off (probe output check failed) --- conv_direct.cpp:79
+2026-10-31 21:31:44,724 INFO engine.generative.engine: sd-cli: [I] total params memory size = 5219.39MB (VRAM 0.00MB, RAM 5219.39MB): text_encoders 2375.91MB(RAM), diffusion_model 2683.05MB(RAM), vae 160.43MB(RAM), controlnet 0.00MB(N/A), extensions 0.00MB(N/A) --- diffusion_engine.cpp:1438
+2026-10-31 21:31:44,724 INFO engine.generative.engine: sd-cli: [I] running in Flux.3 FLOW mode --- diffusion_engine.cpp:1488
+2026-10-31 21:31:44,725 INFO engine.generative.engine: sd-cli: [I] generate_image 1024x1024 --- image.cpp:869
+2026-10-31 21:31:44,728 INFO engine.generative.engine: sd-cli: [I] Using 'flux2' preset for reference images --- diffusion_engine.cpp:3103
+2026-10-31 21:31:44,728 INFO engine.generative.engine: sd-cli: [I] sampling using Euler method --- request.cpp:477
+2026-10-31 21:31:44,742 INFO engine.generative.engine: sd-cli: [I] qwen3vl build cached graph cut plan done (taking 1 ms) --- ggml_graph_cut.cpp:1034
+2026-10-31 21:31:45,159 INFO engine.generative.engine: sd-cli:   |############                                      |  78/353 -   1.72GB/s[K
+2026-10-31 21:31:45,364 INFO engine.generative.engine: sd-cli:   |######################                            | 155/353 -   1.80GB/s[K
+2026-10-31 21:31:45,588 INFO engine.generative.engine: sd-cli:   |####################################              | 254/353 -   2.45GB/s[K
+2026-10-31 21:31:45,588 INFO engine.generative.engine: sd-cli:   |##################################################| 353/353 -   2.47GB/s[K
+2026-10-31 21:31:45,588 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.84s (read: 0.84s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:31:47,247 INFO engine.generative.engine: sd-cli: [I] get_learned_condition completed, taking 2.51s --- image.cpp:580
+2026-10-31 21:31:47,249 INFO engine.generative.engine: sd-cli: [I] generating image: 1/1 - seed 42 --- image.cpp:920
+2026-10-31 21:31:47,275 INFO engine.generative.engine: sd-cli: [I] flux3 build cached graph cut plan done (taking 4 ms) --- ggml_graph_cut.cpp:1034
+2026-10-31 21:31:47,501 INFO engine.generative.engine: sd-cli:   |##################################################| 14/14 - 695.77MB/s[K
+2026-10-31 21:31:47,502 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.05s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:31:48,262 INFO engine.generative.engine: sd-cli: [W] model manager memory on Vulkan0: reported free 555.81 MB / total 4080.00 MB, tracked weights 144.02 MB / other runtime 0.00 MB / current runtime 2262.00 MB --- model_manager.cpp:1788
+2026-10-31 21:31:48,262 INFO engine.generative.engine: sd-cli: [W] model manager cannot make enough memory available on Vulkan0: need 560.00 MB device / 2310.00 MB budget, available 555.81 MB device / 2620.78 MB budget --- model_manager.cpp:2018
+2026-10-31 21:31:48,263 INFO engine.generative.engine: sd-cli: [E] flux3 segment 1/39 (flux3.content_mode_blocks.image.0) failed during allocated capacity check --- ggml_runner.cpp:897
+2026-10-31 21:31:48,306 INFO engine.generative.engine: sd-cli: [E] diffusion model compute failed --- diffusion_engine.cpp:2655
+2026-10-31 21:31:48,306 INFO engine.generative.engine: sd-cli: [E] Diffusion model sampling failed --- diffusion_engine.cpp:2888
+2026-10-31 21:31:48,309 INFO engine.generative.engine: sd-cli: [E] sampling for image 1/1 failed after 1.06s --- image.cpp:961
+2026-10-31 21:31:48,309 INFO engine.generative.engine: sd-cli: [E] generate failed --- main.cpp:926
+2026-10-31 21:31:48,653 ERROR app.image_generation: Image generation failed
+Traceback (most recent call last):
+  File "C:\LocalAI\app\image_generation.py", line 46, in run
+    self.engine.generate(
+    ~~~~~~~~~~~~~~~~~~~~^
+        self.model_path, self.prompt, self.output_path,
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        progress=self.status.emit, cancelled=self.stop_event.is_set,
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        **self.options,
+        ^^^^^^^^^^^^^^^
+    )
+    ^
+  File "C:\LocalAI\engine\generative\engine.py", line 378, in generate
+    raise GenerativeModelError(
+        f"stable-diffusion.cpp завершился с кодом {process.returncode}.\n{log_tail}"
+    )
+engine.generative.engine.GenerativeModelError: stable-diffusion.cpp завершился с кодом 1.
+[I] load C:\LLM\flux3-image-klein-Q3_K_gguf\ae.safetensors using safetensors format --- model_loader.cpp:222
+[I] Version: Flux.3 Image Klein  --- diffusion_engine.cpp:975
+[I] Weight type stat:                      f32: 395  |    q3_K: 258  |    q4_K: 216  |    q6_K: 37   |     i32: 1    |    bf16: 101   --- diffusion_engine.cpp:1548
+[I] Conditioner weight type stat:          f32: 145  |    q4_K: 216  |    q6_K: 37    --- diffusion_engine.cpp:1549
+[I] Diffusion model weight type stat:     q3_K: 258  |    bf16: 101   --- diffusion_engine.cpp:1550
+[I] VAE weight type stat:                  f32: 250  |     i32: 1     --- diffusion_engine.cpp:1551
+[I] using VAE for encoding / decoding --- model_builders.cpp:210
+[I] vae decoder: ch = 128 --- auto_encoder_kl.hpp:529
+[I] flash attention auto: CPU -> on (CPU) --- flash_attn.cpp:66
+[I] flash attention auto: Vulkan0 -> off (probe: normal 1.787 ms, flash 29.608 ms) --- flash_attn.cpp:95
+[W] conv2d direct auto: Vulkan0 -> off (probe output check failed) --- conv_direct.cpp:79
+[W] conv3d direct auto: Vulkan0 -> off (probe output check failed) --- conv_direct.cpp:79
+[I] total params memory size = 5219.39MB (VRAM 0.00MB, RAM 5219.39MB): text_encoders 2375.91MB(RAM), diffusion_model 2683.05MB(RAM), vae 160.43MB(RAM), controlnet 0.00MB(N/A), extensions 0.00MB(N/A) --- diffusion_engine.cpp:1438
+[I] running in Flux.3 FLOW mode --- diffusion_engine.cpp:1488
+[I] generate_image 1024x1024 --- image.cpp:869
+[I] Using 'flux2' preset for reference images --- diffusion_engine.cpp:3103
+[I] sampling using Euler method --- request.cpp:477
+[I] qwen3vl build cached graph cut plan done (taking 1 ms) --- ggml_graph_cut.cpp:1034
+  |############                                      |  78/353 -   1.72GB/s[K
+  |######################                            | 155/353 -   1.80GB/s[K
+  |####################################              | 254/353 -   2.45GB/s[K
+  |##################################################| 353/353 -   2.47GB/s[K
+[I] loading tensors completed, taking 0.84s (read: 0.84s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+[I] get_learned_condition completed, taking 2.51s --- image.cpp:580
+[I] generating image: 1/1 - seed 42 --- image.cpp:920
+[I] flux3 build cached graph cut plan done (taking 4 ms) --- ggml_graph_cut.cpp:1034
+  |##################################################| 14/14 - 695.77MB/s[K
+[I] loading tensors completed, taking 0.21s (read: 0.05s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+[W] model manager memory on Vulkan0: reported free 555.81 MB / total 4080.00 MB, tracked weights 144.02 MB / other runtime 0.00 MB / current runtime 2262.00 MB --- model_manager.cpp:1788
+[W] model manager cannot make enough memory available on Vulkan0: need 560.00 MB device / 2310.00 MB budget, available 555.81 MB device / 2620.78 MB budget --- model_manager.cpp:2018
+[E] flux3 segment 1/39 (flux3.content_mode_blocks.image.0) failed during allocated capacity check --- ggml_runner.cpp:897
+[E] diffusion model compute failed --- diffusion_engine.cpp:2655
+[E] Diffusion model sampling failed --- diffusion_engine.cpp:2888
+[E] sampling for image 1/1 failed after 1.06s --- image.cpp:961
+[E] generate failed --- main.cpp:926
+2026-10-31 21:32:02,161 INFO engine.generative.engine: Image generation command (flux3): C:\LocalAI\engine\generative\bin\sd-cli.exe --mode img_gen --diffusion-model C:\LLM\flux3-image-klein-Q3_K_gguf\flux3-image-klein-Q3_K.gguf --llm C:\LLM\flux3-image-klein-Q3_K_gguf\Qwen3VL-4B-Instruct-Q4_K_M.gguf --vae C:\LLM\flux3-image-klein-Q3_K_gguf\ae.safetensors --backend diffusion=vulkan0,te=cpu,vae=vulkan0 --max-vram vulkan0=2.7 --auto-fit on --cfg-scale 1.0 --sampling-method euler --offload-to-cpu --vae-tiling --threads 0 --rng cpu --prompt-file C:\LocalAI\generated_images\localai-4e8yn4pk.prompt.txt --negative-prompt-file C:\LocalAI\generated_images\localai-uiy8eo5z.negative-prompt.txt --width 512 --height 512 --steps 16 --seed 42 --output C:\LocalAI\generated_images\image_20261031_213202_538000.png
+2026-10-31 21:32:02,325 INFO engine.generative.engine: sd-cli: ggml_vulkan: Found 1 Vulkan devices:
+2026-10-31 21:32:02,326 INFO engine.generative.engine: sd-cli: ggml_vulkan: 0 = AMD Radeon RX 6400 (AMD proprietary driver) | uma: 0 | fp16: 1 | bf16: 0 | fp4: 0 | warp size: 32 | shared memory: 32768 | int dot: 1 | matrix cores: none
+2026-10-31 21:32:02,326 INFO engine.generative.engine: sd-cli: load_backend: loaded Vulkan backend from C:\LocalAI\engine\generative\bin\ggml-vulkan.dll
+2026-10-31 21:32:02,338 INFO engine.generative.engine: sd-cli: load_backend: loaded CPU backend from C:\LocalAI\engine\generative\bin\ggml-cpu-haswell.dll
+2026-10-31 21:32:02,339 INFO engine.generative.engine: sd-cli: [I] loading diffusion model from 'C:\LLM\flux3-image-klein-Q3_K_gguf\flux3-image-klein-Q3_K.gguf' --- diffusion_engine.cpp:692
+2026-10-31 21:32:02,339 INFO engine.generative.engine: sd-cli: [I] load C:\LLM\flux3-image-klein-Q3_K_gguf\flux3-image-klein-Q3_K.gguf using gguf format --- model_loader.cpp:216
+2026-10-31 21:32:02,341 INFO engine.generative.engine: sd-cli: [I] loading llm from 'C:\LLM\flux3-image-klein-Q3_K_gguf\Qwen3VL-4B-Instruct-Q4_K_M.gguf' --- diffusion_engine.cpp:749
+2026-10-31 21:32:02,342 INFO engine.generative.engine: sd-cli: [I] load C:\LLM\flux3-image-klein-Q3_K_gguf\Qwen3VL-4B-Instruct-Q4_K_M.gguf using gguf format --- model_loader.cpp:216
+2026-10-31 21:32:02,394 INFO engine.generative.engine: sd-cli: [I] loading vae from 'C:\LLM\flux3-image-klein-Q3_K_gguf\ae.safetensors' --- diffusion_engine.cpp:763
+2026-10-31 21:32:02,395 INFO engine.generative.engine: sd-cli: [I] load C:\LLM\flux3-image-klein-Q3_K_gguf\ae.safetensors using safetensors format --- model_loader.cpp:222
+2026-10-31 21:32:02,404 INFO engine.generative.engine: sd-cli: [I] Version: Flux.3 Image Klein  --- diffusion_engine.cpp:975
+2026-10-31 21:32:02,429 INFO engine.generative.engine: sd-cli: [I] Weight type stat:                      f32: 395  |    q3_K: 258  |    q4_K: 216  |    q6_K: 37   |     i32: 1    |    bf16: 101   --- diffusion_engine.cpp:1548
+2026-10-31 21:32:02,430 INFO engine.generative.engine: sd-cli: [I] Conditioner weight type stat:          f32: 145  |    q4_K: 216  |    q6_K: 37    --- diffusion_engine.cpp:1549
+2026-10-31 21:32:02,430 INFO engine.generative.engine: sd-cli: [I] Diffusion model weight type stat:     q3_K: 258  |    bf16: 101   --- diffusion_engine.cpp:1550
+2026-10-31 21:32:02,430 INFO engine.generative.engine: sd-cli: [I] VAE weight type stat:                  f32: 250  |     i32: 1     --- diffusion_engine.cpp:1551
+2026-10-31 21:32:02,645 INFO engine.generative.engine: sd-cli: [I] using VAE for encoding / decoding --- model_builders.cpp:210
+2026-10-31 21:32:02,645 INFO engine.generative.engine: sd-cli: [I] vae decoder: ch = 128 --- auto_encoder_kl.hpp:529
+2026-10-31 21:32:02,645 INFO engine.generative.engine: sd-cli: [I] flash attention auto: CPU -> on (CPU) --- flash_attn.cpp:66
+2026-10-31 21:32:02,876 INFO engine.generative.engine: sd-cli: [I] flash attention auto: Vulkan0 -> off (probe: normal 1.751 ms, flash 30.866 ms) --- flash_attn.cpp:95
+2026-10-31 21:32:02,881 INFO engine.generative.engine: sd-cli: [W] conv2d direct auto: Vulkan0 -> off (probe output check failed) --- conv_direct.cpp:79
+2026-10-31 21:32:02,887 INFO engine.generative.engine: sd-cli: [W] conv3d direct auto: Vulkan0 -> off (probe output check failed) --- conv_direct.cpp:79
+2026-10-31 21:32:02,888 INFO engine.generative.engine: sd-cli: [I] total params memory size = 5219.39MB (VRAM 0.00MB, RAM 5219.39MB): text_encoders 2375.91MB(RAM), diffusion_model 2683.05MB(RAM), vae 160.43MB(RAM), controlnet 0.00MB(N/A), extensions 0.00MB(N/A) --- diffusion_engine.cpp:1438
+2026-10-31 21:32:02,888 INFO engine.generative.engine: sd-cli: [I] running in Flux.3 FLOW mode --- diffusion_engine.cpp:1488
+2026-10-31 21:32:02,889 INFO engine.generative.engine: sd-cli: [I] generate_image 512x512 --- image.cpp:869
+2026-10-31 21:32:02,892 INFO engine.generative.engine: sd-cli: [I] Using 'flux2' preset for reference images --- diffusion_engine.cpp:3103
+2026-10-31 21:32:02,892 INFO engine.generative.engine: sd-cli: [I] sampling using Euler method --- request.cpp:477
+2026-10-31 21:32:02,899 INFO engine.generative.engine: sd-cli: [I] qwen3vl build cached graph cut plan done (taking 2 ms) --- ggml_graph_cut.cpp:1034
+2026-10-31 21:32:03,312 INFO engine.generative.engine: sd-cli:   |############                                      |  78/353 -   1.75GB/s[K
+2026-10-31 21:32:03,518 INFO engine.generative.engine: sd-cli:   |######################                            | 155/353 -   1.82GB/s[K
+2026-10-31 21:32:03,734 INFO engine.generative.engine: sd-cli:   |####################################              | 254/353 -   2.47GB/s[K
+2026-10-31 21:32:03,734 INFO engine.generative.engine: sd-cli:   |##################################################| 353/353 -   2.50GB/s[K
+2026-10-31 21:32:03,734 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.83s (read: 0.82s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:32:05,323 INFO engine.generative.engine: sd-cli: [I] get_learned_condition completed, taking 2.43s --- image.cpp:580
+2026-10-31 21:32:05,325 INFO engine.generative.engine: sd-cli: [I] generating image: 1/1 - seed 42 --- image.cpp:920
+2026-10-31 21:32:05,335 INFO engine.generative.engine: sd-cli: [I] flux3 build cached graph cut plan done (taking 4 ms) --- ggml_graph_cut.cpp:1034
+2026-10-31 21:32:05,562 INFO engine.generative.engine: sd-cli:   |##################################################| 14/14 - 702.56MB/s[K
+2026-10-31 21:32:05,562 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.20s (read: 0.05s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:32:05,909 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 246.44MB/s[K
+2026-10-31 21:32:05,909 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.20s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:32:06,288 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 248.88MB/s[K
+2026-10-31 21:32:06,288 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.20s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:32:06,647 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 244.05MB/s[K
+2026-10-31 21:32:06,648 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:32:07,007 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 239.40MB/s[K
+2026-10-31 21:32:07,007 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:32:07,396 INFO engine.generative.engine: sd-cli:   |##################################################| 10/10 -   1.09GB/s[K
+2026-10-31 21:32:07,396 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.20s (read: 0.06s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:32:07,803 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 246.44MB/s[K
+2026-10-31 21:32:07,803 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.20s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:32:08,087 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 233.83MB/s[K
+2026-10-31 21:32:08,088 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.22s (read: 0.03s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:32:08,353 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 246.44MB/s[K
+2026-10-31 21:32:08,354 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.20s (read: 0.03s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:32:08,620 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 248.88MB/s[K
+2026-10-31 21:32:08,621 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.20s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:32:08,919 INFO engine.generative.engine: sd-cli:   |##################################################| 10/10 - 750.11MB/s[K
+2026-10-31 21:32:08,920 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.05s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:32:09,296 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 239.40MB/s[K
+2026-10-31 21:32:09,296 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:32:09,671 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 244.05MB/s[K
+2026-10-31 21:32:09,671 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:32:10,032 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 248.88MB/s[K
+2026-10-31 21:32:10,032 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.20s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:32:10,407 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 238.27MB/s[K
+2026-10-31 21:32:10,407 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:32:10,781 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 238.27MB/s[K
+2026-10-31 21:32:10,783 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:32:11,154 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 242.87MB/s[K
+2026-10-31 21:32:11,154 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:32:11,529 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 238.27MB/s[K
+2026-10-31 21:32:11,529 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:32:11,904 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 242.87MB/s[K
+2026-10-31 21:32:11,904 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:32:12,264 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 247.65MB/s[K
+2026-10-31 21:32:12,264 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.20s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:32:12,640 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 242.87MB/s[K
+2026-10-31 21:32:12,640 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:32:13,013 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 234.92MB/s[K
+2026-10-31 21:32:13,014 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:32:13,388 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 239.40MB/s[K
+2026-10-31 21:32:13,388 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:32:13,765 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 234.92MB/s[K
+2026-10-31 21:32:13,766 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:32:14,139 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 238.27MB/s[K
+2026-10-31 21:32:14,140 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.03s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:32:14,514 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 236.03MB/s[K
+2026-10-31 21:32:14,516 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:32:14,889 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 247.65MB/s[K
+2026-10-31 21:32:14,889 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.20s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:32:15,267 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 245.24MB/s[K
+2026-10-31 21:32:15,267 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.20s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:32:15,625 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 247.65MB/s[K
+2026-10-31 21:32:15,625 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.20s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:32:15,994 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 232.75MB/s[K
+2026-10-31 21:32:15,995 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.22s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:32:16,367 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 237.14MB/s[K
+2026-10-31 21:32:16,368 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:32:16,729 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 248.88MB/s[K
+2026-10-31 21:32:16,729 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.20s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:32:17,102 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 236.03MB/s[K
+2026-10-31 21:32:17,103 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:32:17,478 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 245.24MB/s[K
+2026-10-31 21:32:17,478 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.20s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:32:17,850 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 247.65MB/s[K
+2026-10-31 21:32:17,851 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.20s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:32:18,226 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 236.03MB/s[K
+2026-10-31 21:32:18,228 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:32:18,589 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 245.24MB/s[K
+2026-10-31 21:32:18,589 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.20s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:32:18,962 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 241.70MB/s[K
+2026-10-31 21:32:18,963 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:32:19,153 INFO engine.generative.engine: sd-cli:   |##################################################| 2/2 -   1.16GB/s[K
+2026-10-31 21:32:19,153 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.03s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:32:23,859 INFO engine.generative.engine: sd-cli:   |===>                                              |  1/16 -  13.97s/it - ETA 03:29[K
+2026-10-31 21:32:28,722 INFO engine.generative.engine: sd-cli:   |======>                                           |  2/16 -   4.56s/it - ETA 02:09[K
+2026-10-31 21:32:33,495 INFO engine.generative.engine: sd-cli:   |=========>                                        |  3/16 -   4.86s/it - ETA 01:41[K
+2026-10-31 21:32:38,190 INFO engine.generative.engine: sd-cli:   |============>                                     |  4/16 -   4.77s/it - ETA 01:24[K
+2026-10-31 21:32:42,841 INFO engine.generative.engine: sd-cli:   |===============>                                  |  5/16 -   4.69s/it - ETA 01:12[K
+2026-10-31 21:32:47,425 INFO engine.generative.engine: sd-cli:   |==================>                               |  6/16 -   4.65s/it - ETA 01:02[K
+2026-10-31 21:32:52,262 INFO engine.generative.engine: sd-cli:   |=====================>                            |  7/16 -   4.58s/it - ETA 00:54[K
+2026-10-31 21:32:56,982 INFO engine.generative.engine: sd-cli:   |=========================>                        |  8/16 -   4.84s/it - ETA 00:46[K
+2026-10-31 21:33:01,586 INFO engine.generative.engine: sd-cli:   |============================>                     |  9/16 -   4.72s/it - ETA 00:40[K
+2026-10-31 21:33:06,373 INFO engine.generative.engine: sd-cli:   |===============================>                  | 10/16 -   4.60s/it - ETA 00:33[K
+2026-10-31 21:33:11,122 INFO engine.generative.engine: sd-cli:   |==================================>               | 11/16 -   4.79s/it - ETA 00:27[K
+2026-10-31 21:33:15,985 INFO engine.generative.engine: sd-cli:   |=====================================>            | 12/16 -   4.75s/it - ETA 00:21[K
+2026-10-31 21:33:20,780 INFO engine.generative.engine: sd-cli:   |========================================>         | 13/16 -   4.86s/it - ETA 00:16[K
+2026-10-31 21:33:25,508 INFO engine.generative.engine: sd-cli:   |===========================================>      | 14/16 -   4.79s/it - ETA 00:10[K
+2026-10-31 21:33:30,269 INFO engine.generative.engine: sd-cli:   |==============================================>   | 15/16 -   4.73s/it - ETA 00:05[K
+2026-10-31 21:33:30,270 INFO engine.generative.engine: sd-cli:   |==================================================| 16/16 -   4.76s/it[K
+2026-10-31 21:33:30,326 INFO engine.generative.engine: sd-cli: [I] sampling completed, taking 85.00s --- image.cpp:953
+2026-10-31 21:33:30,326 INFO engine.generative.engine: sd-cli: [I] generating 1 latent images completed, taking 85.00s --- image.cpp:967
+2026-10-31 21:33:30,327 INFO engine.generative.engine: sd-cli: [I] decoding 1 latents --- image.cpp:605
+2026-10-31 21:33:30,327 INFO engine.generative.engine: sd-cli: [I] vae build cached graph cut plan done (taking 0 ms) --- ggml_graph_cut.cpp:1034
+2026-10-31 21:33:30,551 INFO engine.generative.engine: sd-cli:   |##################################################| 140/140 - 918.87MB/s[K
+2026-10-31 21:33:30,551 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.06s, memcpy: 0.00s, convert: 0.02s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:33:31,537 INFO engine.generative.engine: sd-cli:   |=====>                                            | 1/9 -   1.27it/s[K
+2026-10-31 21:33:31,961 INFO engine.generative.engine: sd-cli:   |===========>                                      | 2/9 -   2.35it/s[K
+2026-10-31 21:33:32,387 INFO engine.generative.engine: sd-cli:   |================>                                 | 3/9 -   2.35it/s[K
+2026-10-31 21:33:32,812 INFO engine.generative.engine: sd-cli:   |======================>                           | 4/9 -   2.35it/s[K
+2026-10-31 21:33:33,239 INFO engine.generative.engine: sd-cli:   |===========================>                      | 5/9 -   2.35it/s[K
+2026-10-31 21:33:33,664 INFO engine.generative.engine: sd-cli:   |=================================>                | 6/9 -   2.34it/s[K
+2026-10-31 21:33:34,090 INFO engine.generative.engine: sd-cli:   |======================================>           | 7/9 -   2.35it/s[K
+2026-10-31 21:33:34,517 INFO engine.generative.engine: sd-cli:   |============================================>     | 8/9 -   2.35it/s[K
+2026-10-31 21:33:34,517 INFO engine.generative.engine: sd-cli:   |==================================================| 9/9 -   2.35it/s[K
+2026-10-31 21:33:34,528 INFO engine.generative.engine: sd-cli: [I] latent 1 decoded, taking 4.20s --- image.cpp:671
+2026-10-31 21:33:34,528 INFO engine.generative.engine: sd-cli: [I] decode_first_stage completed, taking 4.20s --- image.cpp:675
+2026-10-31 21:33:34,529 INFO engine.generative.engine: sd-cli: [I] generate_image completed in 91.64s --- image.cpp:1140
+2026-10-31 21:33:34,813 INFO engine.generative.engine: sd-cli: [I] save result image 0 to 'C:\LocalAI\generated_images\image_20261031_213202_538000.png' (success) --- main.cpp:495
+2026-10-31 21:33:34,813 INFO engine.generative.engine: sd-cli: [I] 1/1 images saved --- main.cpp:571
+2026-10-31 21:33:48,892 INFO engine.generative.engine: Image generation command (flux3): C:\LocalAI\engine\generative\bin\sd-cli.exe --mode img_gen --diffusion-model C:\LLM\flux3-image-klein-Q3_K_gguf\flux3-image-klein-Q3_K.gguf --llm C:\LLM\flux3-image-klein-Q3_K_gguf\Qwen3VL-4B-Instruct-Q4_K_M.gguf --vae C:\LLM\flux3-image-klein-Q3_K_gguf\ae.safetensors --backend diffusion=vulkan0,te=cpu,vae=vulkan0 --max-vram vulkan0=2.7 --auto-fit on --cfg-scale 1.0 --sampling-method euler --offload-to-cpu --vae-tiling --threads 0 --rng cpu --prompt-file C:\LocalAI\generated_images\localai-v9f_f20d.prompt.txt --negative-prompt-file C:\LocalAI\generated_images\localai-zthzh7d8.negative-prompt.txt --width 512 --height 512 --steps 16 --seed 42 --output C:\LocalAI\generated_images\image_20261031_213348_689200.png
+2026-10-31 21:33:48,953 INFO engine.generative.engine: sd-cli: ggml_vulkan: Found 1 Vulkan devices:
+2026-10-31 21:33:48,954 INFO engine.generative.engine: sd-cli: ggml_vulkan: 0 = AMD Radeon RX 6400 (AMD proprietary driver) | uma: 0 | fp16: 1 | bf16: 0 | fp4: 0 | warp size: 32 | shared memory: 32768 | int dot: 1 | matrix cores: none
+2026-10-31 21:33:48,954 INFO engine.generative.engine: sd-cli: load_backend: loaded Vulkan backend from C:\LocalAI\engine\generative\bin\ggml-vulkan.dll
+2026-10-31 21:33:48,966 INFO engine.generative.engine: sd-cli: load_backend: loaded CPU backend from C:\LocalAI\engine\generative\bin\ggml-cpu-haswell.dll
+2026-10-31 21:33:48,966 INFO engine.generative.engine: sd-cli: [I] loading diffusion model from 'C:\LLM\flux3-image-klein-Q3_K_gguf\flux3-image-klein-Q3_K.gguf' --- diffusion_engine.cpp:692
+2026-10-31 21:33:48,966 INFO engine.generative.engine: sd-cli: [I] load C:\LLM\flux3-image-klein-Q3_K_gguf\flux3-image-klein-Q3_K.gguf using gguf format --- model_loader.cpp:216
+2026-10-31 21:33:48,968 INFO engine.generative.engine: sd-cli: [I] loading llm from 'C:\LLM\flux3-image-klein-Q3_K_gguf\Qwen3VL-4B-Instruct-Q4_K_M.gguf' --- diffusion_engine.cpp:749
+2026-10-31 21:33:48,969 INFO engine.generative.engine: sd-cli: [I] load C:\LLM\flux3-image-klein-Q3_K_gguf\Qwen3VL-4B-Instruct-Q4_K_M.gguf using gguf format --- model_loader.cpp:216
+2026-10-31 21:33:49,022 INFO engine.generative.engine: sd-cli: [I] loading vae from 'C:\LLM\flux3-image-klein-Q3_K_gguf\ae.safetensors' --- diffusion_engine.cpp:763
+2026-10-31 21:33:49,024 INFO engine.generative.engine: sd-cli: [I] load C:\LLM\flux3-image-klein-Q3_K_gguf\ae.safetensors using safetensors format --- model_loader.cpp:222
+2026-10-31 21:33:49,032 INFO engine.generative.engine: sd-cli: [I] Version: Flux.3 Image Klein  --- diffusion_engine.cpp:975
+2026-10-31 21:33:49,060 INFO engine.generative.engine: sd-cli: [I] Weight type stat:                      f32: 395  |    q3_K: 258  |    q4_K: 216  |    q6_K: 37   |     i32: 1    |    bf16: 101   --- diffusion_engine.cpp:1548
+2026-10-31 21:33:49,060 INFO engine.generative.engine: sd-cli: [I] Conditioner weight type stat:          f32: 145  |    q4_K: 216  |    q6_K: 37    --- diffusion_engine.cpp:1549
+2026-10-31 21:33:49,060 INFO engine.generative.engine: sd-cli: [I] Diffusion model weight type stat:     q3_K: 258  |    bf16: 101   --- diffusion_engine.cpp:1550
+2026-10-31 21:33:49,060 INFO engine.generative.engine: sd-cli: [I] VAE weight type stat:                  f32: 250  |     i32: 1     --- diffusion_engine.cpp:1551
+2026-10-31 21:33:49,291 INFO engine.generative.engine: sd-cli: [I] using VAE for encoding / decoding --- model_builders.cpp:210
+2026-10-31 21:33:49,291 INFO engine.generative.engine: sd-cli: [I] vae decoder: ch = 128 --- auto_encoder_kl.hpp:529
+2026-10-31 21:33:49,292 INFO engine.generative.engine: sd-cli: [I] flash attention auto: CPU -> on (CPU) --- flash_attn.cpp:66
+2026-10-31 21:33:49,527 INFO engine.generative.engine: sd-cli: [I] flash attention auto: Vulkan0 -> off (probe: normal 1.844 ms, flash 31.506 ms) --- flash_attn.cpp:95
+2026-10-31 21:33:49,533 INFO engine.generative.engine: sd-cli: [W] conv2d direct auto: Vulkan0 -> off (probe output check failed) --- conv_direct.cpp:79
+2026-10-31 21:33:49,539 INFO engine.generative.engine: sd-cli: [W] conv3d direct auto: Vulkan0 -> off (probe output check failed) --- conv_direct.cpp:79
+2026-10-31 21:33:49,539 INFO engine.generative.engine: sd-cli: [I] total params memory size = 5219.39MB (VRAM 0.00MB, RAM 5219.39MB): text_encoders 2375.91MB(RAM), diffusion_model 2683.05MB(RAM), vae 160.43MB(RAM), controlnet 0.00MB(N/A), extensions 0.00MB(N/A) --- diffusion_engine.cpp:1438
+2026-10-31 21:33:49,540 INFO engine.generative.engine: sd-cli: [I] running in Flux.3 FLOW mode --- diffusion_engine.cpp:1488
+2026-10-31 21:33:49,541 INFO engine.generative.engine: sd-cli: [I] generate_image 512x512 --- image.cpp:869
+2026-10-31 21:33:49,543 INFO engine.generative.engine: sd-cli: [I] Using 'flux2' preset for reference images --- diffusion_engine.cpp:3103
+2026-10-31 21:33:49,543 INFO engine.generative.engine: sd-cli: [I] sampling using Euler method --- request.cpp:477
+2026-10-31 21:33:49,551 INFO engine.generative.engine: sd-cli: [I] qwen3vl build cached graph cut plan done (taking 1 ms) --- ggml_graph_cut.cpp:1034
+2026-10-31 21:33:49,965 INFO engine.generative.engine: sd-cli:   |###########                                       |  75/353 -   1.69GB/s[K
+2026-10-31 21:33:50,171 INFO engine.generative.engine: sd-cli:   |#####################                             | 144/353 -   1.67GB/s[K
+2026-10-31 21:33:50,376 INFO engine.generative.engine: sd-cli:   |##################################                | 236/353 -   2.31GB/s[K
+2026-10-31 21:33:50,580 INFO engine.generative.engine: sd-cli:   |################################################  | 336/353 -   2.34GB/s[K
+2026-10-31 21:33:50,581 INFO engine.generative.engine: sd-cli:   |##################################################| 353/353 -   2.03GB/s[K
+2026-10-31 21:33:50,583 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 1.03s (read: 0.87s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:33:52,311 INFO engine.generative.engine: sd-cli: [I] get_learned_condition completed, taking 2.77s --- image.cpp:580
+2026-10-31 21:33:52,312 INFO engine.generative.engine: sd-cli: [I] generating image: 1/1 - seed 42 --- image.cpp:920
+2026-10-31 21:33:52,322 INFO engine.generative.engine: sd-cli: [I] flux3 build cached graph cut plan done (taking 3 ms) --- ggml_graph_cut.cpp:1034
+2026-10-31 21:33:52,557 INFO engine.generative.engine: sd-cli:   |##################################################| 14/14 - 669.88MB/s[K
+2026-10-31 21:33:52,557 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.22s (read: 0.05s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:33:52,966 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 245.24MB/s[K
+2026-10-31 21:33:52,968 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:33:53,341 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 244.05MB/s[K
+2026-10-31 21:33:53,341 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.03s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:33:53,704 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 234.92MB/s[K
+2026-10-31 21:33:53,704 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.04s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:33:54,050 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 244.05MB/s[K
+2026-10-31 21:33:54,051 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:33:54,421 INFO engine.generative.engine: sd-cli:   |##################################################| 10/10 -   1.02GB/s[K
+2026-10-31 21:33:54,421 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.22s (read: 0.07s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:33:54,830 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 240.55MB/s[K
+2026-10-31 21:33:54,830 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.03s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:33:55,094 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 234.92MB/s[K
+2026-10-31 21:33:55,094 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.03s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:33:55,346 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 247.65MB/s[K
+2026-10-31 21:33:55,346 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.20s (read: 0.03s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:33:55,596 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 250.12MB/s[K
+2026-10-31 21:33:55,597 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.20s (read: 0.04s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:33:55,863 INFO engine.generative.engine: sd-cli:   |##################################################| 10/10 - 746.58MB/s[K
+2026-10-31 21:33:55,863 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.06s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:33:56,249 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 236.03MB/s[K
+2026-10-31 21:33:56,250 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:33:56,626 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 236.03MB/s[K
+2026-10-31 21:33:56,626 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.03s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:33:56,988 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 238.27MB/s[K
+2026-10-31 21:33:56,989 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:33:57,362 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 236.03MB/s[K
+2026-10-31 21:33:57,363 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:33:57,724 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 247.65MB/s[K
+2026-10-31 21:33:57,725 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.20s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:33:58,085 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 238.27MB/s[K
+2026-10-31 21:33:58,086 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:33:58,445 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 244.05MB/s[K
+2026-10-31 21:33:58,445 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.03s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:33:58,819 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 234.92MB/s[K
+2026-10-31 21:33:58,820 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.03s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:33:59,195 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 244.05MB/s[K
+2026-10-31 21:33:59,196 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:33:59,571 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 233.83MB/s[K
+2026-10-31 21:33:59,571 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.22s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:33:59,932 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 244.05MB/s[K
+2026-10-31 21:33:59,932 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:34:00,295 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 247.65MB/s[K
+2026-10-31 21:34:00,295 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.20s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:34:00,658 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 244.05MB/s[K
+2026-10-31 21:34:00,659 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:34:01,034 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 237.14MB/s[K
+2026-10-31 21:34:01,035 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:34:01,425 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 236.03MB/s[K
+2026-10-31 21:34:01,425 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:34:01,812 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 233.83MB/s[K
+2026-10-31 21:34:01,812 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.22s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:34:02,216 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 240.55MB/s[K
+2026-10-31 21:34:02,217 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:34:02,605 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 236.03MB/s[K
+2026-10-31 21:34:02,606 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.03s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:34:03,011 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 247.65MB/s[K
+2026-10-31 21:34:03,011 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.20s (read: 0.03s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:34:03,418 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 237.14MB/s[K
+2026-10-31 21:34:03,418 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:34:03,796 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 233.83MB/s[K
+2026-10-31 21:34:03,796 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.22s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:34:04,171 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 245.24MB/s[K
+2026-10-31 21:34:04,172 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.20s (read: 0.03s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:34:04,563 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 248.88MB/s[K
+2026-10-31 21:34:04,563 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.20s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:34:04,938 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 246.44MB/s[K
+2026-10-31 21:34:04,938 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.20s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:34:05,310 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 244.05MB/s[K
+2026-10-31 21:34:05,310 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:34:05,672 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 248.88MB/s[K
+2026-10-31 21:34:05,672 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.20s (read: 0.03s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:34:06,049 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 247.65MB/s[K
+2026-10-31 21:34:06,050 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.20s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:34:06,242 INFO engine.generative.engine: sd-cli:   |##################################################| 2/2 -   1.12GB/s[K
+2026-10-31 21:34:06,243 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.03s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:34:11,117 INFO engine.generative.engine: sd-cli:   |===>                                              |  1/16 -  14.08s/it - ETA 03:31[K
+2026-10-31 21:34:15,965 INFO engine.generative.engine: sd-cli:   |======>                                           |  2/16 -   4.72s/it - ETA 02:11[K
+2026-10-31 21:34:20,721 INFO engine.generative.engine: sd-cli:   |=========>                                        |  3/16 -   4.85s/it - ETA 01:42[K
+2026-10-31 21:34:25,539 INFO engine.generative.engine: sd-cli:   |============>                                     |  4/16 -   4.76s/it - ETA 01:25[K
+2026-10-31 21:34:30,361 INFO engine.generative.engine: sd-cli:   |===============>                                  |  5/16 -   4.82s/it - ETA 01:13[K
+2026-10-31 21:34:35,099 INFO engine.generative.engine: sd-cli:   |==================>                               |  6/16 -   4.82s/it - ETA 01:03[K
+2026-10-31 21:34:39,976 INFO engine.generative.engine: sd-cli:   |=====================>                            |  7/16 -   4.74s/it - ETA 00:55[K
+2026-10-31 21:34:44,856 INFO engine.generative.engine: sd-cli:   |=========================>                        |  8/16 -   4.88s/it - ETA 00:47[K
+2026-10-31 21:34:49,661 INFO engine.generative.engine: sd-cli:   |============================>                     |  9/16 -   4.88s/it - ETA 00:40[K
+2026-10-31 21:34:54,405 INFO engine.generative.engine: sd-cli:   |===============================>                  | 10/16 -   4.80s/it - ETA 00:34[K
+2026-10-31 21:34:59,025 INFO engine.generative.engine: sd-cli:   |==================================>               | 11/16 -   4.74s/it - ETA 00:28[K
+2026-10-31 21:35:03,670 INFO engine.generative.engine: sd-cli:   |=====================================>            | 12/16 -   4.62s/it - ETA 00:22[K
+2026-10-31 21:35:08,270 INFO engine.generative.engine: sd-cli:   |========================================>         | 13/16 -   4.65s/it - ETA 00:16[K
+2026-10-31 21:35:13,000 INFO engine.generative.engine: sd-cli:   |===========================================>      | 14/16 -   4.60s/it - ETA 00:10[K
+2026-10-31 21:35:17,789 INFO engine.generative.engine: sd-cli:   |==============================================>   | 15/16 -   4.73s/it - ETA 00:05[K
+2026-10-31 21:35:17,789 INFO engine.generative.engine: sd-cli:   |==================================================| 16/16 -   4.79s/it[K
+2026-10-31 21:35:17,837 INFO engine.generative.engine: sd-cli: [I] sampling completed, taking 85.52s --- image.cpp:953
+2026-10-31 21:35:17,837 INFO engine.generative.engine: sd-cli: [I] generating 1 latent images completed, taking 85.52s --- image.cpp:967
+2026-10-31 21:35:17,837 INFO engine.generative.engine: sd-cli: [I] decoding 1 latents --- image.cpp:605
+2026-10-31 21:35:17,838 INFO engine.generative.engine: sd-cli: [I] vae build cached graph cut plan done (taking 0 ms) --- ggml_graph_cut.cpp:1034
+2026-10-31 21:35:18,059 INFO engine.generative.engine: sd-cli:   |##################################################| 140/140 - 905.68MB/s[K
+2026-10-31 21:35:18,060 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.06s, memcpy: 0.00s, convert: 0.02s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-10-31 21:35:19,031 INFO engine.generative.engine: sd-cli:   |=====>                                            | 1/9 -   1.29it/s[K
+2026-10-31 21:35:19,451 INFO engine.generative.engine: sd-cli:   |===========>                                      | 2/9 -   2.39it/s[K
+2026-10-31 21:35:19,870 INFO engine.generative.engine: sd-cli:   |================>                                 | 3/9 -   2.38it/s[K
+2026-10-31 21:35:20,289 INFO engine.generative.engine: sd-cli:   |======================>                           | 4/9 -   2.39it/s[K
+2026-10-31 21:35:20,710 INFO engine.generative.engine: sd-cli:   |===========================>                      | 5/9 -   2.39it/s[K
+2026-10-31 21:35:21,129 INFO engine.generative.engine: sd-cli:   |=================================>                | 6/9 -   2.38it/s[K
+2026-10-31 21:35:21,549 INFO engine.generative.engine: sd-cli:   |======================================>           | 7/9 -   2.39it/s[K
+2026-10-31 21:35:21,968 INFO engine.generative.engine: sd-cli:   |============================================>     | 8/9 -   2.38it/s[K
+2026-10-31 21:35:21,968 INFO engine.generative.engine: sd-cli:   |==================================================| 9/9 -   2.39it/s[K
+2026-10-31 21:35:21,979 INFO engine.generative.engine: sd-cli: [I] latent 1 decoded, taking 4.14s --- image.cpp:671
+2026-10-31 21:35:21,979 INFO engine.generative.engine: sd-cli: [I] decode_first_stage completed, taking 4.14s --- image.cpp:675
+2026-10-31 21:35:21,979 INFO engine.generative.engine: sd-cli: [I] generate_image completed in 92.44s --- image.cpp:1140
+2026-10-31 21:35:22,257 INFO engine.generative.engine: sd-cli: [I] save result image 0 to 'C:\LocalAI\generated_images\image_20261031_213348_689200.png' (success) --- main.cpp:495
+2026-10-31 21:35:22,257 INFO engine.generative.engine: sd-cli: [I] 1/1 images saved --- main.cpp:571
+2026-11-03 22:42:58,090 INFO app.window: Selected model: C:\LLM\Qwen3.5-9B-abliterated-vision-Q4_K_M.gguf
+2026-11-03 22:43:48,585 INFO app.window: Opening model: C:\LLM\Qwen3.5-9B-abliterated-vision-Q4_K_M.gguf
+2026-11-03 22:43:50,007 INFO app.window: Generation started; prompt_tokens=88
+2026-11-03 22:43:54,674 INFO engine.native_quant: Inference kernel: project-owned native AVX2/FMA Q4_0 + Q8_0 + Q4_K + Q5_K + Q6_K (MSVC DLL)
+2026-11-03 22:45:07,188 INFO app.window: Generation finished; output_tokens=256; prefill_s=18.918; decode_s=58.262; decode_tok_s=4.394; total_tok_s=3.317
+2026-11-03 22:46:47,226 INFO app.window: Generation started; prompt_tokens=378
+2026-11-03 22:48:47,019 INFO app.window: Generation finished; output_tokens=229; prefill_s=60.699; decode_s=59.094; decode_tok_s=3.875; total_tok_s=1.912
+2026-11-03 22:50:21,280 INFO engine.generative.engine: Image generation command (sdxl-checkpoint): C:\LocalAI\engine\generative\bin\sd-cli.exe --mode img_gen --model C:\LLM\sd_xl_base_1.0.safetensors --backend diffusion=vulkan0,te=cpu,vae=vulkan0 --max-vram vulkan0=3.2 --auto-fit on --threads 0 --rng cpu --prompt-file C:\LocalAI\generated_images\localai-aj6tdva4.prompt.txt --negative-prompt-file C:\LocalAI\generated_images\localai-ybn63gi7.negative-prompt.txt --width 512 --height 512 --steps 16 --seed 42 --output C:\LocalAI\generated_images\image_20261103_225021_571100.png
+2026-11-03 22:50:21,347 INFO engine.generative.engine: sd-cli: ggml_vulkan: Found 1 Vulkan devices:
+2026-11-03 22:50:21,348 INFO engine.generative.engine: sd-cli: ggml_vulkan: 0 = AMD Radeon RX 6400 (AMD proprietary driver) | uma: 0 | fp16: 1 | bf16: 0 | fp4: 0 | warp size: 32 | shared memory: 32768 | int dot: 1 | matrix cores: none
+2026-11-03 22:50:21,348 INFO engine.generative.engine: sd-cli: load_backend: loaded Vulkan backend from C:\LocalAI\engine\generative\bin\ggml-vulkan.dll
+2026-11-03 22:50:21,361 INFO engine.generative.engine: sd-cli: load_backend: loaded CPU backend from C:\LocalAI\engine\generative\bin\ggml-cpu-haswell.dll
+2026-11-03 22:50:21,365 INFO engine.generative.engine: sd-cli: [I] loading model from 'C:\LLM\sd_xl_base_1.0.safetensors' --- diffusion_engine.cpp:685
+2026-11-03 22:50:21,377 INFO engine.generative.engine: sd-cli: [I] load C:\LLM\sd_xl_base_1.0.safetensors using safetensors format --- model_loader.cpp:222
+2026-11-03 22:50:21,426 INFO engine.generative.engine: sd-cli: [I] Version: SDXL  --- diffusion_engine.cpp:975
+2026-11-03 22:50:21,427 INFO engine.generative.engine: sd-cli: [I] auto-fit plan: --- backend_fit.cpp:323
+2026-11-03 22:50:21,427 INFO engine.generative.engine: sd-cli: [I]   devices: --- backend_fit.cpp:324
+2026-11-03 22:50:21,427 INFO engine.generative.engine: sd-cli: [I]     Vulkan0      AMD Radeon RX 6400               free   3443 MiB, budget   3276 MiB --- backend_fit.cpp:328
+2026-11-03 22:50:21,427 INFO engine.generative.engine: sd-cli: [I]     RAM          free  19895 MiB, params budget  17847 MiB --- backend_fit.cpp:334
+2026-11-03 22:50:21,427 INFO engine.generative.engine: sd-cli: [I]   compute-device weight cache priority: diffusion > te > vae --- backend_fit.cpp:336
+2026-11-03 22:50:21,427 INFO engine.generative.engine: sd-cli: [I]   components (params: compute device -> RAM -> other GPU -> disk): --- backend_fit.cpp:337
+2026-11-03 22:50:21,427 INFO engine.generative.engine: sd-cli: [I]     DiT          params   4897 MiB, compute reserve  2048 MiB -> compute Vulkan0, params cpu --- backend_fit.cpp:348
+2026-11-03 22:50:21,428 INFO engine.generative.engine: sd-cli: [I]     Conditioner  params   1559 MiB, compute reserve  2048 MiB -> compute CPU, params cpu --- backend_fit.cpp:348
+2026-11-03 22:50:21,428 INFO engine.generative.engine: sd-cli: [I]     VAE          params    159 MiB, compute reserve  1024 MiB -> compute Vulkan0, params cpu --- backend_fit.cpp:348
+2026-11-03 22:50:21,428 INFO engine.generative.engine: sd-cli: [I] auto-fit: --backend "diffusion=vulkan0,te=cpu,vae=vulkan0" --params-backend "diffusion=cpu,te=cpu,vae=cpu" --- backend_fit.cpp:477
+2026-11-03 22:50:21,514 INFO engine.generative.engine: sd-cli: [I] Weight type stat:                      f16: 2515  --- diffusion_engine.cpp:1548
+2026-11-03 22:50:21,514 INFO engine.generative.engine: sd-cli: [I] Conditioner weight type stat:          f16: 587   --- diffusion_engine.cpp:1549
+2026-11-03 22:50:21,515 INFO engine.generative.engine: sd-cli: [I] Diffusion model weight type stat:      f16: 1680  --- diffusion_engine.cpp:1550
+2026-11-03 22:50:21,515 INFO engine.generative.engine: sd-cli: [I] VAE weight type stat:                  f16: 248   --- diffusion_engine.cpp:1551
+2026-11-03 22:50:21,614 INFO engine.generative.engine: sd-cli: [I] using VAE for encoding / decoding --- model_builders.cpp:210
+2026-11-03 22:50:21,616 INFO engine.generative.engine: sd-cli: [I] vae decoder: ch = 128 --- auto_encoder_kl.hpp:529
+2026-11-03 22:50:21,617 INFO engine.generative.engine: sd-cli: [W] No valid VAE specified with --vae or --force-sdxl-vae-conv-scale flag set, using Conv2D scale 0.031 --- sd.cpp:15
+2026-11-03 22:50:21,617 INFO engine.generative.engine: sd-cli: [I] flash attention auto: CPU -> on (CPU) --- flash_attn.cpp:66
+2026-11-03 22:50:21,910 INFO engine.generative.engine: sd-cli: [I] flash attention auto: Vulkan0 -> off (probe: normal 4.502 ms, flash 36.495 ms) --- flash_attn.cpp:95
+2026-11-03 22:50:21,918 INFO engine.generative.engine: sd-cli: [W] conv2d direct auto: Vulkan0 -> off (probe output check failed) --- conv_direct.cpp:79
+2026-11-03 22:50:21,927 INFO engine.generative.engine: sd-cli: [W] conv3d direct auto: Vulkan0 -> off (probe output check failed) --- conv_direct.cpp:79
+2026-11-03 22:50:21,927 INFO engine.generative.engine: sd-cli: [I] total params memory size = 6624.11MB (VRAM 0.00MB, RAM 6624.11MB): text_encoders 1564.36MB(RAM), diffusion_model 4900.07MB(RAM), vae 159.68MB(RAM), controlnet 0.00MB(N/A), extensions 0.00MB(N/A) --- diffusion_engine.cpp:1438
+2026-11-03 22:50:21,927 INFO engine.generative.engine: sd-cli: [I] running in eps-prediction mode --- diffusion_engine.cpp:1467
+2026-11-03 22:50:21,932 INFO engine.generative.engine: sd-cli: [I] generate_image 512x512 --- image.cpp:869
+2026-11-03 22:50:21,949 INFO engine.generative.engine: sd-cli: [I] get_sigmas with discrete scheduler --- denoiser.hpp:1129
+2026-11-03 22:50:21,949 INFO engine.generative.engine: sd-cli: [I] sampling using Euler A method --- request.cpp:477
+2026-11-03 22:50:21,954 INFO engine.generative.engine: sd-cli: [I] clip build cached graph cut plan done (taking 1 ms) --- ggml_graph_cut.cpp:1034
+2026-11-03 22:50:22,159 INFO engine.generative.engine: sd-cli:   |##################################################| 178/178 -   1.06GB/s[K
+2026-11-03 22:50:22,159 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.20s (read: 0.15s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-11-03 22:50:22,304 INFO engine.generative.engine: sd-cli: [I] clip build cached graph cut plan done (taking 6 ms) --- ggml_graph_cut.cpp:1034
+2026-11-03 22:50:22,717 INFO engine.generative.engine: sd-cli:   |###########                                       |  76/374 - 968.05MB/s[K
+2026-11-03 22:50:22,918 INFO engine.generative.engine: sd-cli:   |#####################                             | 150/374 -   1.31GB/s[K
+2026-11-03 22:50:23,120 INFO engine.generative.engine: sd-cli:   |#################################                 | 240/374 -   1.30GB/s[K
+2026-11-03 22:50:23,321 INFO engine.generative.engine: sd-cli:   |############################################      | 328/374 -   1.33GB/s[K
+2026-11-03 22:50:23,322 INFO engine.generative.engine: sd-cli:   |##################################################| 374/374 -   1.24GB/s[K
+2026-11-03 22:50:23,322 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 1.01s (read: 0.96s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-11-03 22:50:24,218 INFO engine.generative.engine: sd-cli: [I] clip build cached graph cut plan done (taking 2 ms) --- ggml_graph_cut.cpp:1034
+2026-11-03 22:50:24,437 INFO engine.generative.engine: sd-cli:   |##################################################| 15/15 - 188.25MB/s[K
+2026-11-03 22:50:24,437 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.22s (read: 0.02s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-11-03 22:50:26,357 INFO engine.generative.engine: sd-cli: [I] clip build cached graph cut plan done (taking 2 ms) --- ggml_graph_cut.cpp:1034
+2026-11-03 22:50:27,256 INFO engine.generative.engine: sd-cli: [I] get_learned_condition completed, taking 5.30s --- image.cpp:580
+2026-11-03 22:50:27,257 INFO engine.generative.engine: sd-cli: [I] generating image: 1/1 - seed 42 --- image.cpp:920
+2026-11-03 22:50:27,280 INFO engine.generative.engine: sd-cli: [I] unet build cached graph cut plan done (taking 7 ms) --- ggml_graph_cut.cpp:1034
+2026-11-03 22:50:27,507 INFO engine.generative.engine: sd-cli:   |##################################################| 20/20 -  88.54MB/s[K
+2026-11-03 22:50:27,508 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.03s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-11-03 22:50:27,754 INFO engine.generative.engine: sd-cli:   |##################################################| 10/10 -  21.29MB/s[K
+2026-11-03 22:50:27,754 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.20s (read: 0.01s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-11-03 22:50:28,017 INFO engine.generative.engine: sd-cli:   |##################################################| 60/60 - 258.38MB/s[K
+2026-11-03 22:50:28,017 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.05s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-11-03 22:50:28,327 INFO engine.generative.engine: sd-cli:   |##################################################| 56/56 - 266.19MB/s[K
+2026-11-03 22:50:28,327 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.04s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-11-03 22:50:28,932 INFO engine.generative.engine: sd-cli:   |########################                          | 104/220 -   1.32GB/s[K
+2026-11-03 22:50:29,134 INFO engine.generative.engine: sd-cli:   |########################################          | 174/220 -   1.23GB/s[K
+2026-11-03 22:50:29,134 INFO engine.generative.engine: sd-cli:   |##################################################| 220/220 -   1.14GB/s[K
+2026-11-03 22:50:29,135 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.62s (read: 0.55s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-11-03 22:50:30,079 INFO engine.generative.engine: sd-cli:   |###################                               |  81/216 -   1.07GB/s[K
+2026-11-03 22:50:30,280 INFO engine.generative.engine: sd-cli:   |######################################            | 164/216 -   1.22GB/s[K
+2026-11-03 22:50:30,281 INFO engine.generative.engine: sd-cli:   |##################################################| 216/216 -   1.16GB/s[K
+2026-11-03 22:50:30,282 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.62s (read: 0.55s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-11-03 22:50:32,278 INFO engine.generative.engine: sd-cli:   |##################                                |  77/226 - 962.03MB/s[K
+2026-11-03 22:50:32,479 INFO engine.generative.engine: sd-cli:   |################################                  | 142/226 -   1.03GB/s[K
+2026-11-03 22:50:32,681 INFO engine.generative.engine: sd-cli:   |##################################################| 222/226 -   1.10GB/s[K
+2026-11-03 22:50:32,681 INFO engine.generative.engine: sd-cli:   |##################################################| 226/226 - 968.01MB/s[K
+2026-11-03 22:50:32,681 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.81s (read: 0.68s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-11-03 22:50:34,725 INFO engine.generative.engine: sd-cli:   |###################                               |  79/218 -   1.08GB/s[K
+2026-11-03 22:50:34,926 INFO engine.generative.engine: sd-cli:   |##################################                | 146/218 -   1.11GB/s[K
+2026-11-03 22:50:35,127 INFO engine.generative.engine: sd-cli:   |################################################# | 212/218 -   1.10GB/s[K
+2026-11-03 22:50:35,128 INFO engine.generative.engine: sd-cli:   |##################################################| 218/218 - 933.84MB/s[K
+2026-11-03 22:50:35,129 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.82s (read: 0.64s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-11-03 22:50:37,279 INFO engine.generative.engine: sd-cli:   |###################                               |  79/218 -   1.13GB/s[K
+2026-11-03 22:50:37,487 INFO engine.generative.engine: sd-cli:   |#####################################             | 159/218 -   1.21GB/s[K
+2026-11-03 22:50:37,487 INFO engine.generative.engine: sd-cli:   |##################################################| 218/218 -   1.21GB/s[K
+2026-11-03 22:50:37,488 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.61s (read: 0.59s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-11-03 22:50:39,632 INFO engine.generative.engine: sd-cli:   |###################                               |  81/220 -   1.02GB/s[K
+2026-11-03 22:50:39,834 INFO engine.generative.engine: sd-cli:   |#####################################             | 161/220 -   1.20GB/s[K
+2026-11-03 22:50:39,834 INFO engine.generative.engine: sd-cli:   |##################################################| 220/220 -   1.23GB/s[K
+2026-11-03 22:50:39,834 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.62s (read: 0.57s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-11-03 22:50:41,709 INFO engine.generative.engine: sd-cli:   |##################################################| 58/58 - 330.78MB/s[K
+2026-11-03 22:50:41,710 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.22s (read: 0.05s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-11-03 22:50:43,490 INFO engine.generative.engine: sd-cli:   |##################################################| 58/58 - 297.51MB/s[K
+2026-11-03 22:50:43,490 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.22s (read: 0.05s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-11-03 22:50:43,892 INFO engine.generative.engine: sd-cli:   |##################################################| 60/60 - 327.27MB/s[K
+2026-11-03 22:50:43,893 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.20s (read: 0.06s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-11-03 22:50:44,527 INFO engine.generative.engine: sd-cli:   |##################################################| 12/12 -  39.84MB/s[K
+2026-11-03 22:50:44,528 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.01s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-11-03 22:50:46,045 INFO engine.generative.engine: sd-cli:   |##################################################| 12/12 -  31.02MB/s[K
+2026-11-03 22:50:46,046 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.00s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-11-03 22:50:46,726 INFO engine.generative.engine: sd-cli:   |##################################################| 12/12 -  30.87MB/s[K
+2026-11-03 22:50:46,726 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.01s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-11-03 22:50:47,128 INFO engine.generative.engine: sd-cli:   |##################################################| 4/4 -   1.16MB/s[K
+2026-11-03 22:50:47,128 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.02s (read: 0.00s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-11-03 22:51:01,792 INFO engine.generative.engine: sd-cli:   |===>                                              |  1/16 -  20.24s/it - ETA 05:03[K
+2026-11-03 22:51:18,754 INFO engine.generative.engine: sd-cli:   |======>                                           |  2/16 -  14.29s/it - ETA 04:01[K
+2026-11-03 22:51:35,729 INFO engine.generative.engine: sd-cli:   |=========>                                        |  3/16 -  16.96s/it - ETA 03:43[K
+2026-11-03 22:51:52,409 INFO engine.generative.engine: sd-cli:   |============>                                     |  4/16 -  16.98s/it - ETA 03:25[K
+2026-11-03 22:52:08,342 INFO engine.generative.engine: sd-cli:   |===============>                                  |  5/16 -  16.68s/it - ETA 03:07[K
+2026-11-03 22:52:21,694 INFO engine.generative.engine: sd-cli:   |==================>                               |  6/16 -  15.93s/it - ETA 02:48[K
+2026-11-03 22:52:35,177 INFO engine.generative.engine: sd-cli:   |=====================>                            |  7/16 -  13.35s/it - ETA 02:27[K
+2026-11-03 22:52:48,531 INFO engine.generative.engine: sd-cli:   |=========================>                        |  8/16 -  13.48s/it - ETA 02:07[K
+2026-11-03 22:53:01,972 INFO engine.generative.engine: sd-cli:   |============================>                     |  9/16 -  13.35s/it - ETA 01:49[K
+2026-11-03 22:53:15,306 INFO engine.generative.engine: sd-cli:   |===============================>                  | 10/16 -  13.44s/it - ETA 01:32[K
+2026-11-03 22:53:28,494 INFO engine.generative.engine: sd-cli:   |==================================>               | 11/16 -  13.33s/it - ETA 01:16[K
+2026-11-03 22:53:42,808 INFO engine.generative.engine: sd-cli:   |=====================================>            | 12/16 -  13.19s/it - ETA 01:00[K
+2026-11-03 22:53:59,735 INFO engine.generative.engine: sd-cli:   |========================================>         | 13/16 -  14.31s/it - ETA 00:45[K
+2026-11-03 22:54:16,152 INFO engine.generative.engine: sd-cli:   |===========================================>      | 14/16 -  16.93s/it - ETA 00:30[K
+2026-11-03 22:54:32,972 INFO engine.generative.engine: sd-cli:   |==============================================>   | 15/16 -  16.42s/it - ETA 00:15[K
+2026-11-03 22:54:32,972 INFO engine.generative.engine: sd-cli:   |==================================================| 16/16 -  16.82s/it[K
+2026-11-03 22:54:33,139 INFO engine.generative.engine: sd-cli: [I] sampling completed, taking 245.88s --- image.cpp:953
+2026-11-03 22:54:33,139 INFO engine.generative.engine: sd-cli: [I] generating 1 latent images completed, taking 245.88s --- image.cpp:967
+2026-11-03 22:54:33,139 INFO engine.generative.engine: sd-cli: [I] decoding 1 latents --- image.cpp:605
+2026-11-03 22:54:33,142 INFO engine.generative.engine: sd-cli: [I] vae build cached graph cut plan done (taking 1 ms) --- ggml_graph_cut.cpp:1034
+2026-11-03 22:54:33,562 INFO engine.generative.engine: sd-cli:   |##########                                        |  26/140 -   9.93MB/s[K
+2026-11-03 22:54:33,764 INFO engine.generative.engine: sd-cli:   |###################                               |  53/140 -  41.06MB/s[K
+2026-11-03 22:54:33,967 INFO engine.generative.engine: sd-cli:   |#################################                 |  91/140 -  49.57MB/s[K
+2026-11-03 22:54:34,167 INFO engine.generative.engine: sd-cli:   |####################################              |  98/140 -  38.68MB/s[K
+2026-11-03 22:54:34,368 INFO engine.generative.engine: sd-cli:   |#########################################         | 114/140 -  48.79MB/s[K
+2026-11-03 22:54:34,569 INFO engine.generative.engine: sd-cli:   |###########################################       | 118/140 -  51.84MB/s[K
+2026-11-03 22:54:34,842 INFO engine.generative.engine: sd-cli:   |###############################################   | 130/140 -  47.62MB/s[K
+2026-11-03 22:54:34,842 INFO engine.generative.engine: sd-cli:   |##################################################| 140/140 -  55.92MB/s[K
+2026-11-03 22:54:34,842 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 1.69s (read: 1.61s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-11-03 22:55:03,559 INFO engine.generative.engine: sd-cli: [I] latent 1 decoded, taking 30.42s --- image.cpp:671
+2026-11-03 22:55:03,559 INFO engine.generative.engine: sd-cli: [I] decode_first_stage completed, taking 30.42s --- image.cpp:675
+2026-11-03 22:55:03,560 INFO engine.generative.engine: sd-cli: [I] generate_image completed in 281.63s --- image.cpp:1140
+2026-11-03 22:55:03,895 INFO engine.generative.engine: sd-cli: [I] save result image 0 to 'C:\LocalAI\generated_images\image_20261103_225021_571100.png' (success) --- main.cpp:495
+2026-11-03 22:55:03,895 INFO engine.generative.engine: sd-cli: [I] 1/1 images saved --- main.cpp:571
+2026-11-04 22:32:07,469 INFO app.window: Selected model: C:\LLM\Qwen3.5-9B-abliterated-vision-Q4_K_M.gguf
+2026-11-04 22:32:22,494 INFO app.window: Opening model: C:\LLM\Qwen3.5-9B-abliterated-vision-Q4_K_M.gguf
+2026-11-04 22:32:29,196 ERROR app.window: Inference worker failed
+Traceback (most recent call last):
+  File "C:\LocalAI\app\window.py", line 319, in run
+    self.session = InferenceSession(self.path)
+                   ~~~~~~~~~~~~~~~~^^^^^^^^^^^
+  File "C:\LocalAI\engine\session.py", line 27, in __init__
+    self.model = GoModelProxy(self.path, executable, max_seq=context)
+                 ~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\LocalAI\engine\go_bridge.py", line 45, in __init__
+    raise RuntimeError(f"Go inference process exited during model load (code {self._process.poll()})")
+RuntimeError: Go inference process exited during model load (code None)
+2026-11-04 22:42:05,103 INFO app.window: Selected model: C:\LLM\Qwen3.5-9B-abliterated-vision-Q4_K_M.gguf
+2026-11-04 22:42:12,306 INFO app.window: Opening model: C:\LLM\Qwen3.5-9B-abliterated-vision-Q4_K_M.gguf
+2026-11-04 22:42:13,675 INFO app.window: Generation started; prompt_tokens=72
+2026-11-04 22:42:15,508 INFO engine.native_quant: Inference kernel: project-owned native AVX2/FMA Q4_0 + Q8_0 + Q4_K + Q5_K + Q6_K (MSVC DLL)
+2026-11-04 22:42:25,850 INFO app.window: Generation finished; output_tokens=8; prefill_s=10.349; decode_s=1.825; decode_tok_s=4.384; total_tok_s=0.657
+2026-11-04 22:42:36,994 INFO app.window: Selected model: C:\LLM\zaya1-8b-coder-q6_k.gguf
+2026-11-04 22:42:45,956 INFO app.window: Opening model: C:\LLM\zaya1-8b-coder-q6_k.gguf
+2026-11-04 22:42:48,194 INFO app.window: Generation started; prompt_tokens=33
+2026-11-04 22:42:48,194 INFO engine.zaya: ZAYA prefill prefix cache miss; will cache_prefix_tokens=18
+2026-11-04 22:42:55,312 INFO app.window: Generation finished; output_tokens=3; prefill_s=6.648; decode_s=0.470; decode_tok_s=6.377; total_tok_s=0.421
+2026-11-04 22:46:59,802 INFO app.window: Selected model: C:\LLM\zaya1-8b-coder-q6_k.gguf
+2026-11-04 23:03:12,109 INFO app.window: Selected model: C:\LLM\Qwen3.5-9B-abliterated-vision-Q4_K_M.gguf
+2026-11-04 23:03:16,871 INFO app.window: Opening model: C:\LLM\Qwen3.5-9B-abliterated-vision-Q4_K_M.gguf
+2026-11-04 23:03:23,562 INFO app.window: Generation started; prompt_tokens=72
+2026-11-04 23:03:36,882 INFO app.window: Generation finished; output_tokens=8; prefill_s=11.350; decode_s=1.970; decode_tok_s=4.062; total_tok_s=0.601
+2026-11-04 23:08:29,585 INFO engine.generative.engine: Image generation command (flux3): C:\LocalAI\engine\generative\bin\sd-cli.exe --mode img_gen --diffusion-model C:\LLM\flux3-image-klein-Q3_K_gguf\flux3-image-klein-Q3_K.gguf --llm C:\LLM\flux3-image-klein-Q3_K_gguf\Qwen3VL-4B-Instruct-Q4_K_M.gguf --vae C:\LLM\flux3-image-klein-Q3_K_gguf\ae.safetensors --backend diffusion=vulkan0,te=cpu,vae=vulkan0 --max-vram vulkan0=2.7 --auto-fit on --cfg-scale 1.0 --sampling-method euler --offload-to-cpu --vae-tiling --threads 0 --rng cpu --prompt-file C:\LocalAI\generated_images\localai-1b_abhey.prompt.txt --negative-prompt-file C:\LocalAI\generated_images\localai-753nv_m8.negative-prompt.txt --width 512 --height 512 --steps 16 --seed 42 --output C:\LocalAI\generated_images\image_20261104_230829_926200.png
+2026-11-04 23:08:29,666 INFO engine.generative.engine: sd-cli: ggml_vulkan: Found 1 Vulkan devices:
+2026-11-04 23:08:29,667 INFO engine.generative.engine: sd-cli: ggml_vulkan: 0 = AMD Radeon RX 6400 (AMD proprietary driver) | uma: 0 | fp16: 1 | bf16: 0 | fp4: 0 | warp size: 32 | shared memory: 32768 | int dot: 1 | matrix cores: none
+2026-11-04 23:08:29,667 INFO engine.generative.engine: sd-cli: load_backend: loaded Vulkan backend from C:\LocalAI\engine\generative\bin\ggml-vulkan.dll
+2026-11-04 23:08:29,679 INFO engine.generative.engine: sd-cli: load_backend: loaded CPU backend from C:\LocalAI\engine\generative\bin\ggml-cpu-haswell.dll
+2026-11-04 23:08:29,685 INFO engine.generative.engine: sd-cli: [I] loading diffusion model from 'C:\LLM\flux3-image-klein-Q3_K_gguf\flux3-image-klein-Q3_K.gguf' --- diffusion_engine.cpp:692
+2026-11-04 23:08:29,686 INFO engine.generative.engine: sd-cli: [I] load C:\LLM\flux3-image-klein-Q3_K_gguf\flux3-image-klein-Q3_K.gguf using gguf format --- model_loader.cpp:216
+2026-11-04 23:08:29,691 INFO engine.generative.engine: sd-cli: [I] loading llm from 'C:\LLM\flux3-image-klein-Q3_K_gguf\Qwen3VL-4B-Instruct-Q4_K_M.gguf' --- diffusion_engine.cpp:749
+2026-11-04 23:08:29,733 INFO engine.generative.engine: sd-cli: [I] load C:\LLM\flux3-image-klein-Q3_K_gguf\Qwen3VL-4B-Instruct-Q4_K_M.gguf using gguf format --- model_loader.cpp:216
+2026-11-04 23:08:29,785 INFO engine.generative.engine: sd-cli: [I] loading vae from 'C:\LLM\flux3-image-klein-Q3_K_gguf\ae.safetensors' --- diffusion_engine.cpp:763
+2026-11-04 23:08:29,795 INFO engine.generative.engine: sd-cli: [I] load C:\LLM\flux3-image-klein-Q3_K_gguf\ae.safetensors using safetensors format --- model_loader.cpp:222
+2026-11-04 23:08:29,813 INFO engine.generative.engine: sd-cli: [I] Version: Flux.3 Image Klein  --- diffusion_engine.cpp:975
+2026-11-04 23:08:29,907 INFO engine.generative.engine: sd-cli: [I] Weight type stat:                      f32: 395  |    q3_K: 258  |    q4_K: 216  |    q6_K: 37   |     i32: 1    |    bf16: 101   --- diffusion_engine.cpp:1548
+2026-11-04 23:08:29,907 INFO engine.generative.engine: sd-cli: [I] Conditioner weight type stat:          f32: 145  |    q4_K: 216  |    q6_K: 37    --- diffusion_engine.cpp:1549
+2026-11-04 23:08:29,908 INFO engine.generative.engine: sd-cli: [I] Diffusion model weight type stat:     q3_K: 258  |    bf16: 101   --- diffusion_engine.cpp:1550
+2026-11-04 23:08:29,908 INFO engine.generative.engine: sd-cli: [I] VAE weight type stat:                  f32: 250  |     i32: 1     --- diffusion_engine.cpp:1551
+2026-11-04 23:08:30,145 INFO engine.generative.engine: sd-cli: [I] using VAE for encoding / decoding --- model_builders.cpp:210
+2026-11-04 23:08:30,148 INFO engine.generative.engine: sd-cli: [I] vae decoder: ch = 128 --- auto_encoder_kl.hpp:529
+2026-11-04 23:08:30,149 INFO engine.generative.engine: sd-cli: [I] flash attention auto: CPU -> on (CPU) --- flash_attn.cpp:66
+2026-11-04 23:08:30,388 INFO engine.generative.engine: sd-cli: [I] flash attention auto: Vulkan0 -> off (probe: normal 1.724 ms, flash 30.929 ms) --- flash_attn.cpp:95
+2026-11-04 23:08:30,403 INFO engine.generative.engine: sd-cli: [W] conv2d direct auto: Vulkan0 -> off (probe output check failed) --- conv_direct.cpp:79
+2026-11-04 23:08:30,410 INFO engine.generative.engine: sd-cli: [W] conv3d direct auto: Vulkan0 -> off (probe output check failed) --- conv_direct.cpp:79
+2026-11-04 23:08:30,410 INFO engine.generative.engine: sd-cli: [I] total params memory size = 5219.39MB (VRAM 0.00MB, RAM 5219.39MB): text_encoders 2375.91MB(RAM), diffusion_model 2683.05MB(RAM), vae 160.43MB(RAM), controlnet 0.00MB(N/A), extensions 0.00MB(N/A) --- diffusion_engine.cpp:1438
+2026-11-04 23:08:30,410 INFO engine.generative.engine: sd-cli: [I] running in Flux.3 FLOW mode --- diffusion_engine.cpp:1488
+2026-11-04 23:08:30,412 INFO engine.generative.engine: sd-cli: [I] generate_image 512x512 --- image.cpp:869
+2026-11-04 23:08:30,415 INFO engine.generative.engine: sd-cli: [I] Using 'flux2' preset for reference images --- diffusion_engine.cpp:3103
+2026-11-04 23:08:30,415 INFO engine.generative.engine: sd-cli: [I] sampling using Euler method --- request.cpp:477
+2026-11-04 23:08:30,422 INFO engine.generative.engine: sd-cli: [I] qwen3vl build cached graph cut plan done (taking 1 ms) --- ggml_graph_cut.cpp:1034
+2026-11-04 23:08:30,831 INFO engine.generative.engine: sd-cli:   |#######                                           |  46/353 -   1.02GB/s[K
+2026-11-04 23:08:31,036 INFO engine.generative.engine: sd-cli:   |#############                                     |  89/353 -   1.02GB/s[K
+2026-11-04 23:08:31,244 INFO engine.generative.engine: sd-cli:   |###################                               | 133/353 -   1.04GB/s[K
+2026-11-04 23:08:31,450 INFO engine.generative.engine: sd-cli:   |##########################                        | 182/353 -   1.41GB/s[K
+2026-11-04 23:08:31,655 INFO engine.generative.engine: sd-cli:   |###################################               | 247/353 -   1.45GB/s[K
+2026-11-04 23:08:31,861 INFO engine.generative.engine: sd-cli:   |###########################################       | 298/353 -   1.42GB/s[K
+2026-11-04 23:08:32,066 INFO engine.generative.engine: sd-cli:   |##################################################| 350/353 -   1.40GB/s[K
+2026-11-04 23:08:32,066 INFO engine.generative.engine: sd-cli:   |##################################################| 353/353 -   1.27GB/s[K
+2026-11-04 23:08:32,066 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 1.64s (read: 1.47s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-11-04 23:08:33,586 INFO engine.generative.engine: sd-cli: [I] get_learned_condition completed, taking 3.17s --- image.cpp:580
+2026-11-04 23:08:33,588 INFO engine.generative.engine: sd-cli: [I] generating image: 1/1 - seed 42 --- image.cpp:920
+2026-11-04 23:08:33,609 INFO engine.generative.engine: sd-cli: [I] flux3 build cached graph cut plan done (taking 4 ms) --- ggml_graph_cut.cpp:1034
+2026-11-04 23:08:33,845 INFO engine.generative.engine: sd-cli:   |##################################################| 14/14 - 679.36MB/s[K
+2026-11-04 23:08:33,845 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.10s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-11-04 23:08:34,242 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 242.87MB/s[K
+2026-11-04 23:08:34,242 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.06s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-11-04 23:08:34,615 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 248.88MB/s[K
+2026-11-04 23:08:34,616 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.20s (read: 0.04s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-11-04 23:08:34,973 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 233.83MB/s[K
+2026-11-04 23:08:34,973 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.22s (read: 0.06s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-11-04 23:08:35,317 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 244.05MB/s[K
+2026-11-04 23:08:35,317 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.03s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-11-04 23:08:35,754 INFO engine.generative.engine: sd-cli:   |##################################################| 10/10 - 803.85MB/s[K
+2026-11-04 23:08:35,754 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.28s (read: 0.14s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-11-04 23:08:36,195 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 242.87MB/s[K
+2026-11-04 23:08:36,195 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.03s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-11-04 23:08:36,476 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 251.37MB/s[K
+2026-11-04 23:08:36,477 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.20s (read: 0.04s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-11-04 23:08:36,742 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 246.44MB/s[K
+2026-11-04 23:08:36,742 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.20s (read: 0.04s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-11-04 23:08:37,010 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 240.55MB/s[K
+2026-11-04 23:08:37,010 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.04s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-11-04 23:08:37,312 INFO engine.generative.engine: sd-cli:   |##################################################| 10/10 - 750.11MB/s[K
+2026-11-04 23:08:37,312 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.11s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-11-04 23:08:37,691 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 247.65MB/s[K
+2026-11-04 23:08:37,691 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.20s (read: 0.04s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-11-04 23:08:38,229 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 246.44MB/s[K
+2026-11-04 23:08:38,229 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.20s (read: 0.04s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-11-04 23:08:38,776 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 246.44MB/s[K
+2026-11-04 23:08:38,776 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.20s (read: 0.03s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-11-04 23:08:39,328 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 245.24MB/s[K
+2026-11-04 23:08:39,329 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.20s (read: 0.03s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-11-04 23:08:39,895 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 238.27MB/s[K
+2026-11-04 23:08:39,896 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.03s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-11-04 23:08:40,459 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 234.92MB/s[K
+2026-11-04 23:08:40,460 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.03s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-11-04 23:08:41,025 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 233.83MB/s[K
+2026-11-04 23:08:41,025 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.22s (read: 0.03s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-11-04 23:08:41,571 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 238.27MB/s[K
+2026-11-04 23:08:41,571 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.03s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-11-04 23:08:42,139 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 234.92MB/s[K
+2026-11-04 23:08:42,140 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.03s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-11-04 23:08:42,720 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 236.03MB/s[K
+2026-11-04 23:08:42,720 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.07s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-11-04 23:08:43,286 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 234.92MB/s[K
+2026-11-04 23:08:43,287 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.22s (read: 0.05s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-11-04 23:08:43,849 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 234.92MB/s[K
+2026-11-04 23:08:43,849 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.06s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-11-04 23:08:44,396 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 245.24MB/s[K
+2026-11-04 23:08:44,396 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.20s (read: 0.04s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-11-04 23:08:44,959 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 244.05MB/s[K
+2026-11-04 23:08:44,959 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.04s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-11-04 23:08:45,537 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 233.83MB/s[K
+2026-11-04 23:08:45,538 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.22s (read: 0.04s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-11-04 23:08:46,105 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 236.03MB/s[K
+2026-11-04 23:08:46,107 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.05s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-11-04 23:08:46,680 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 236.03MB/s[K
+2026-11-04 23:08:46,681 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.04s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-11-04 23:08:47,232 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 240.55MB/s[K
+2026-11-04 23:08:47,233 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.03s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-11-04 23:08:47,809 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 234.92MB/s[K
+2026-11-04 23:08:47,810 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.04s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-11-04 23:08:48,387 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 236.03MB/s[K
+2026-11-04 23:08:48,388 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.05s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-11-04 23:08:48,980 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 240.55MB/s[K
+2026-11-04 23:08:48,981 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.05s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-11-04 23:08:49,524 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 237.14MB/s[K
+2026-11-04 23:08:49,525 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.04s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-11-04 23:08:50,341 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 248.88MB/s[K
+2026-11-04 23:08:50,341 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.20s (read: 0.04s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-11-04 23:08:51,201 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 234.92MB/s[K
+2026-11-04 23:08:51,202 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.03s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-11-04 23:08:52,030 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 233.83MB/s[K
+2026-11-04 23:08:52,030 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.22s (read: 0.04s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-11-04 23:08:52,858 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 242.87MB/s[K
+2026-11-04 23:08:52,859 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.21s (read: 0.05s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-11-04 23:08:53,659 INFO engine.generative.engine: sd-cli:   |##################################################| 8/8 - 246.44MB/s[K
+2026-11-04 23:08:53,660 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.20s (read: 0.03s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-11-04 23:08:54,349 INFO engine.generative.engine: sd-cli:   |##################################################| 2/2 - 477.27MB/s[K
+2026-11-04 23:08:54,349 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.08s (read: 0.04s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-11-04 23:09:07,168 INFO engine.generative.engine: sd-cli:   |===>                                              |  1/16 -  21.39s/it - ETA 05:20[K
+2026-11-04 23:09:19,122 INFO engine.generative.engine: sd-cli:   |======>                                           |  2/16 -  12.17s/it - ETA 03:54[K
+2026-11-04 23:09:31,109 INFO engine.generative.engine: sd-cli:   |=========>                                        |  3/16 -  11.95s/it - ETA 03:17[K
+2026-11-04 23:09:43,450 INFO engine.generative.engine: sd-cli:   |============>                                     |  4/16 -  11.99s/it - ETA 02:52[K
+2026-11-04 23:09:55,547 INFO engine.generative.engine: sd-cli:   |===============>                                  |  5/16 -  12.34s/it - ETA 02:33[K
+2026-11-04 23:10:07,501 INFO engine.generative.engine: sd-cli:   |==================>                               |  6/16 -  12.10s/it - ETA 02:16[K
+2026-11-04 23:10:19,448 INFO engine.generative.engine: sd-cli:   |=====================>                            |  7/16 -  11.95s/it - ETA 02:00[K
+2026-11-04 23:10:31,317 INFO engine.generative.engine: sd-cli:   |=========================>                        |  8/16 -  11.95s/it - ETA 01:45[K
+2026-11-04 23:10:43,322 INFO engine.generative.engine: sd-cli:   |============================>                     |  9/16 -  11.87s/it - ETA 01:31[K
+2026-11-04 23:10:55,023 INFO engine.generative.engine: sd-cli:   |===============================>                  | 10/16 -  12.00s/it - ETA 01:17[K
+2026-11-04 23:11:06,769 INFO engine.generative.engine: sd-cli:   |==================================>               | 11/16 -  11.70s/it - ETA 01:04[K
+2026-11-04 23:11:18,674 INFO engine.generative.engine: sd-cli:   |=====================================>            | 12/16 -  11.75s/it - ETA 00:51[K
+2026-11-04 23:11:30,742 INFO engine.generative.engine: sd-cli:   |========================================>         | 13/16 -  11.91s/it - ETA 00:38[K
+2026-11-04 23:11:42,463 INFO engine.generative.engine: sd-cli:   |===========================================>      | 14/16 -  12.07s/it - ETA 00:25[K
+2026-11-04 23:11:54,213 INFO engine.generative.engine: sd-cli:   |==============================================>   | 15/16 -  11.72s/it - ETA 00:12[K
+2026-11-04 23:11:54,213 INFO engine.generative.engine: sd-cli:   |==================================================| 16/16 -  11.75s/it[K
+2026-11-04 23:11:54,287 INFO engine.generative.engine: sd-cli: [I] sampling completed, taking 200.70s --- image.cpp:953
+2026-11-04 23:11:54,287 INFO engine.generative.engine: sd-cli: [I] generating 1 latent images completed, taking 200.70s --- image.cpp:967
+2026-11-04 23:11:54,288 INFO engine.generative.engine: sd-cli: [I] decoding 1 latents --- image.cpp:605
+2026-11-04 23:11:54,292 INFO engine.generative.engine: sd-cli: [I] vae build cached graph cut plan done (taking 0 ms) --- ggml_graph_cut.cpp:1034
+2026-11-04 23:11:54,531 INFO engine.generative.engine: sd-cli:   |##################################################| 140/140 - 880.40MB/s[K
+2026-11-04 23:11:54,532 INFO engine.generative.engine: sd-cli: [I] loading tensors completed, taking 0.22s (read: 0.13s, memcpy: 0.00s, convert: 0.02s, copy_to_backend: 0.00s) --- model_loader.cpp:1412
+2026-11-04 23:11:55,536 INFO engine.generative.engine: sd-cli:   |=====>                                            | 1/9 -   1.21it/s[K
+2026-11-04 23:11:55,954 INFO engine.generative.engine: sd-cli:   |===========>                                      | 2/9 -   2.40it/s[K
+2026-11-04 23:11:56,370 INFO engine.generative.engine: sd-cli:   |================>                                 | 3/9 -   2.39it/s[K
+2026-11-04 23:11:56,787 INFO engine.generative.engine: sd-cli:   |======================>                           | 4/9 -   2.41it/s[K
+2026-11-04 23:11:57,203 INFO engine.generative.engine: sd-cli:   |===========================>                      | 5/9 -   2.40it/s[K
+2026-11-04 23:11:57,620 INFO engine.generative.engine: sd-cli:   |=================================>                | 6/9 -   2.40it/s[K
+2026-11-04 23:11:58,038 INFO engine.generative.engine: sd-cli:   |======================================>           | 7/9 -   2.39it/s[K
+2026-11-04 23:11:58,455 INFO engine.generative.engine: sd-cli:   |============================================>     | 8/9 -   2.39it/s[K
+2026-11-04 23:11:58,455 INFO engine.generative.engine: sd-cli:   |==================================================| 9/9 -   2.40it/s[K
+2026-11-04 23:11:58,466 INFO engine.generative.engine: sd-cli: [I] latent 1 decoded, taking 4.18s --- image.cpp:671
+2026-11-04 23:11:58,466 INFO engine.generative.engine: sd-cli: [I] decode_first_stage completed, taking 4.18s --- image.cpp:675
+2026-11-04 23:11:58,467 INFO engine.generative.engine: sd-cli: [I] generate_image completed in 208.05s --- image.cpp:1140
+2026-11-04 23:11:58,831 INFO engine.generative.engine: sd-cli: [I] save result image 0 to 'C:\LocalAI\generated_images\image_20261104_230829_926200.png' (success) --- main.cpp:495
+2026-11-04 23:11:58,831 INFO engine.generative.engine: sd-cli: [I] 1/1 images saved --- main.cpp:571

@@ -10,3 +10,4 @@ models/*.gguf
 models/*
 !models/.gitkeep
 generated_images/
+build/
