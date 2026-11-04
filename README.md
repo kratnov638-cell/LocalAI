@@ -1,21 +1,24 @@
 # LocalAI — Local LLM Chat & Image Generation
 
-**An experimental desktop application for running local GGUF language models and generating images with SDXL or experimental FLUX.3 Image Klein support.** Text inference runs exclusively in the project-owned Go engine, which reuses the existing C++ AVX2/FMA quantized kernels. Python/PySide6 is retained for the desktop interface and separate image-generation integration; there is no Python text-inference fallback. Image generation uses a separate `stable-diffusion.cpp` runtime with CPU and optional AMD Vulkan backends.
+**An experimental Windows desktop application for local GGUF chat and image generation.** Text-model loading, tokenization, and inference run exclusively in the project-owned Go engine. The Python/PySide6 layer remains responsible for the desktop UI and image-generation integration; it is not a text-inference backend and there is no Python inference fallback. Image generation is a separate pipeline based on the bundled `stable-diffusion.cpp` runtime, with CPU and optional AMD Vulkan execution.
 
 > **Independent project notice:** this repository is a standalone experiment and is not affiliated with, derived from, or endorsed by the other project named **LocalAI** (`mudler/LocalAI`). The shared name is coincidental; the codebase, goals, and implementation are different.
 
 ## What it does
 
 - Opens local `.gguf` model files and runs text conversations in a desktop UI.
-- Reads GGUF metadata in the UI and dispatches text inference to the Go model implementation selected from GGUF architecture metadata.
-- Uses Go memory-mapped tensor access, quantized matrix kernels, and portable Go reference kernels.
-- Reuses native AVX2/FMA kernels for selected GGML quantization formats through the existing DLL.
+- Uses Go for GGUF parsing, tokenizer execution, model loading, prompt prefill, token generation, sampling, and recurrent/KV state.
+- Selects a Go model implementation from GGUF architecture metadata; unsupported architectures fail instead of silently falling back to another runtime.
+- Reads tensor data on demand from the GGUF file and uses quantized matrix kernels plus portable Go reference kernels.
+- Can use the existing native Windows AVX2/FMA kernels for supported quantization formats when the native DLL is present; Go fallback paths remain available.
 - Provides temperature, top-p, maximum-new-token controls, stop generation, language selection, and a selectable chat background.
 - Reports prompt-prefill and decode timing in the UI logs to help distinguish prompt processing from token generation.
 - Generates SDXL images from full `.safetensors`/`.ckpt` checkpoints or a standalone SDXL U-Net `.gguf` with its companion text encoders and VAE.
 - Includes experimental FLUX.3 Image Klein distilled GGUF support with its Qwen3-VL 4B text encoder and FLUX.2 VAE.
 - Supports AMD Vulkan acceleration for diffusion and VAE stages when the bundled runtime exposes a Vulkan device; text encoders remain on CPU.
 - Keeps model files on your machine. It does not download model weights for you.
+
+The repository's Go runtime is a custom implementation. It does **not** use llama.cpp/ggml, `transformers`, PyTorch, or ONNX Runtime as its text-inference backend. The bundled `stable-diffusion.cpp` executable is used only for image generation.
 
 This is an experimental inference engine, not a server, OpenAI-compatible API, or drop-in replacement for established runtimes.
 
@@ -31,33 +34,66 @@ The current test set is:
 | `Qwen3.5-9B-abliterated-vision-Q4_K_M.gguf` | Vision-tagged Qwen3.5 9B | Text-only; image and video input are not implemented |
 | `zaya1-8b-coder-q6_k.gguf` | ZAYA1 8B Coder, Q6_K | Text generation implemented; short CPU runs reached about 6.8–7.1 decode tok/s on the test PC; Russian prose quality remains inconsistent |
 
-Go architecture dispatch currently includes Llama-style models (including the supported Mistral path), Qwen2, Qwen3, Qwen3.5, and ZAYA. Support is determined from GGUF metadata and tensor types, not just filenames. A model loading successfully or passing unit tests does not guarantee faithful output for every checkpoint.
+Go architecture dispatch currently includes Llama, the supported Mistral path, Qwen2, Qwen3, Qwen3.5, and ZAYA. Support is determined from GGUF metadata and tensor types, not just filenames. A model loading successfully or passing unit tests does not guarantee faithful output for every checkpoint.
+
+## Project layout
+
+```text
+LocalAI/
+├── app/                       # PySide6 desktop UI and UI workers
+├── engine/
+│   ├── gguf_parser.py          # UI-side GGUF metadata/template inspection
+│   ├── go_bridge.py            # Python-to-Go JSONL process adapter
+│   ├── session.py              # UI-facing inference session
+│   └── generative/             # Image-generation integration
+├── cmd/localai-engine/         # Go executable entry point
+├── internal/
+│   ├── bridge/                 # Persistent JSONL service
+│   ├── gguf/                   # GGUF reader and quantized tensor operations
+│   ├── model/                  # Architecture-specific Go inference
+│   ├── nativequant/            # Optional native quantization bridge
+│   └── tokenizer/              # Go tokenizer implementation
+├── build/localai-engine.exe    # Built Go text-inference runtime
+├── models/                     # Optional local model directory
+├── generated_images/           # Generated images (ignored by Git)
+├── models.md                   # Model files, download sources, and setup notes
+├── run.bat                     # Windows build-and-launch entry point
+└── main.py                     # Python desktop application entry point
+```
+
+`engine/gguf_parser.py` remains for UI metadata and prompt-formatting needs. It does not execute model layers or tokenize prompts. The actual tokenizer and all text-model computation run in `build/localai-engine.exe`.
 
 ## Run it on Windows
 
 1. Install 64-bit Python 3.10 or newer and ensure the Python launcher (`py`) is available for the desktop UI.
-2. Install Go 1.23 or newer to rebuild the text-inference executable from source. If `build/localai-engine.exe` already exists, the launcher can use it without the Go toolchain.
+2. Install Go 1.23 or newer to build the mandatory text-inference executable. If Go is not installed, `run.bat` can use an already-built `build/localai-engine.exe`; it cannot build or update that executable.
 3. Clone or download this repository.
 4. Download a compatible `.gguf` checkpoint separately; you can store it in the default model folder or select it from the app.
-5. Run `run.bat`. When Go is installed, the launcher builds the mandatory Go inference engine, then creates `.venv` and installs the Python UI dependencies when needed before starting the desktop app.
+5. Run `run.bat`. When Go is installed, the launcher rebuilds the Go engine, then creates `.venv` and installs the Python UI dependencies when needed before starting the desktop app.
 
 The launcher does not fetch model files. Download a compatible GGUF checkpoint separately, check its license, and select it in the app. The default model directory is `C:\LLM` when that directory exists; otherwise the app falls back to the repository's `models/` directory. Set `LOCALAI_MODELS_DIR` to use a different default directory.
 
-To launch manually after installing dependencies:
+To build and launch manually after installing Go and Python dependencies:
 
 ```powershell
+New-Item -ItemType Directory -Force build | Out-Null
+go build -o build\localai-engine.exe .\cmd\localai-engine
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 .\.venv\Scripts\python.exe main.py
 ```
 
+The Go executable must exist at `build/localai-engine.exe` before a chat model can be loaded. `run.bat` is the recommended launch path because it builds the executable and prepares the Python environment automatically. The Go module currently uses the Go standard library; `go.mod` records the required Go version.
+
 Linux and macOS may work with a manually created virtual environment, but Windows is the primary documented path.
 
-The application also offers a Console / Logs tab for diagnostics. Runtime logs are written under `logs/` when the configured logging path is available.
+The application also offers a Console / Logs tab for diagnostics. Runtime logs are written to `logs/localai.log`. If chat startup reports that the Go engine is missing, run `run.bat` from the repository root or build it with the command above. If the Go build fails, check that Go 1.23+ is installed and available on `PATH`.
 
 ## Image generation
 
 The **Image generation** tab uses a separate `engine/generative` package and automatically discovers `sd-cli.exe` in `engine/generative/bin`; the user does not select an external executable. The adapter invokes `stable-diffusion.cpp`, streams runtime diagnostics to the application log, supports cancellation, and validates the generated PNG (including its dimensions) before reporting success. Outputs are saved under `generated_images/`.
+
+Image generation is independent of the Go text-inference runtime. The Go migration does not replace the Python image adapter or the bundled diffusion executable. Model-specific setup and download references are documented in [`models.md`](models.md).
 
 The image-model picker accepts `.gguf`, `.safetensors`, and `.ckpt` files. At startup it prefers a recognized FLUX.3 Klein GGUF in the model root or an immediate child folder, then falls back to the existing SDXL model discovery. A full single-file SDXL checkpoint such as `sd_xl_base_1.0.safetensors` is passed to `stable-diffusion.cpp` through `--model` and does not trigger the separate CLIP/VAE lookup. A standalone SDXL diffusion GGUF contains only part of the pipeline, so the integration looks for compatible CLIP-L, CLIP-G, and VAE files beside that model, under the model directory, in `models/`, or in `engine/generative/models`. Alternatively, set `LOCALAI_SDXL_CLIP_L`, `LOCALAI_SDXL_CLIP_G`, and `LOCALAI_SDXL_VAE` to explicit local file paths. For the existing `sdxl_base_1.0_Q4_K_S.gguf`, matching companion files are available from [HyperX-Sentience/SDXL-GGUF](https://huggingface.co/HyperX-Sentience/SDXL-GGUF): [CLIP-L](https://huggingface.co/HyperX-Sentience/SDXL-GGUF/resolve/main/clip/sdxl_clip_l.safetensors), [CLIP-G](https://huggingface.co/HyperX-Sentience/SDXL-GGUF/resolve/main/clip/sdxl_clip_g.safetensors), and [VAE](https://huggingface.co/HyperX-Sentience/SDXL-GGUF/resolve/main/vae/sdxl_vae.safetensors).
 
@@ -73,11 +109,13 @@ CPU remains the default. The **AMD Vulkan (GPU + CPU)** setting enables hybrid e
 
 ## Tests
 
-Run from the repository root:
+Run from the repository root. These checks exercise the Python UI/integration layer and the Go engine separately:
 
 ```powershell
 .\.venv\Scripts\python.exe -m compileall -q engine app main.py tests
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
+go test ./...
+go vet ./...
 ```
 
 Most unit tests use synthetic tensors or GGUF fixtures. They are useful for catching regressions but do not replace real-model quality and performance checks.
@@ -91,17 +129,7 @@ Most unit tests use synthetic tensors or GGUF fixtures. They are useful for catc
 
 ## Performance notes
 
-Short CPU measurements on an Intel i3-12100F with 32 GB RAM. Decode speed excludes prompt prefill; these figures are local smoke-test results, not standardized benchmarks.
-
-| Model | Earlier run | Optimized run | Change |
-|---|---:|---:|---:|
-| Saiga Llama 3 Q4_K | 3.71 tok/s | 4.82 tok/s | +30% |
-| Saiga Llama 3 Q8_0 | 3.69 tok/s | 4.08 tok/s | +11% |
-| Qwen3.5 9B Q4_K_M | 3.09 tok/s | 4.11 tok/s | +33% |
-| Vision-tagged Qwen3.5 9B Q4_K_M, text-only | 3.22 tok/s | 4.19 tok/s | +30% |
-| ZAYA1 8B Coder Q6_K | — | about 6.8–7.1 tok/s | new checkpoint / not an A/B comparison |
-
-The Saiga and Qwen3.5 optimized figures are medians of two runs; each earlier figure is a single baseline run. ZAYA figures are approximate decode rates observed in short GUI conversations, not a controlled benchmark; prompt prefill took about 4.6–14.3 seconds in those examples. Results vary with CPU clocks, temperature, memory state, prompt length, and system load. These numbers should not be compared directly with results from other machines or runtimes.
+The current text runtime is Go-only. A controlled before/after benchmark isolating the Python-to-Go migration has not yet been established, so this README does not claim that the language change itself increased generation speed. Decode tok/s must be measured separately from prompt-prefill time, using the same checkpoint, prompt, context, generation length, and sampling settings across runs. Results vary with CPU clocks, temperature, memory state, prompt length, and system load.
 
 ### SDXL / Vulkan smoke tests
 
@@ -123,6 +151,10 @@ The native kernels accumulate SIMD partial sums in vector lanes before reducing 
 ## Design principle
 
 Architecture support is explicit. `internal/bridge` dispatches GGUF architecture metadata to dedicated Go implementations; unknown architectures fail clearly instead of being silently treated as Llama. New model families should receive their own implementation when their block structure differs.
+
+## Git and generated files
+
+Model weights, build outputs, Python virtual environments, native build artifacts, logs, and generated images are excluded from version control by `.gitignore`. In particular, `generated_images/` is ignored, so normal `git add .` does not stage generated PNG files. If a file was already tracked before it was added to `.gitignore`, it must first be removed from the Git index explicitly; ignoring a path does not untrack existing files.
 
 ## License
 
