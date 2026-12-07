@@ -3,6 +3,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 from pathlib import Path
+import os
 
 from engine.generative import GenerativeEngine, GenerativeModelError
 
@@ -194,6 +195,90 @@ class GenerativeEngineTests(unittest.TestCase):
             }, clear=False):
                 with self.assertRaisesRegex(GenerativeModelError, "CLIP-L.*CLIP-G.*VAE"):
                     engine.generate(model, "a test image", root / "out.png")
+
+
+class ImageGenerationLanguageTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        # The Windows offscreen plugin can crash at process shutdown when Qt
+        # was imported by an earlier test module. Use the native Windows
+        # platform here; Linux CI still needs the offscreen plugin.
+        if os.name == "nt":
+            os.environ["QT_QPA_PLATFORM"] = "windows"
+        else:
+            os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtWidgets import QApplication
+        cls.application = QApplication.instance() or QApplication([])
+
+    @classmethod
+    def tearDownClass(cls):
+        # Destroy QApplication while the test modules and Qt wrappers are
+        # still alive. Leaving it for interpreter shutdown can trigger a
+        # native Qt teardown crash after an otherwise successful test run.
+        application = cls.application
+        application.closeAllWindows()
+        application.processEvents()
+        application.quit()
+        cls.application = None
+        del application
+        super().tearDownClass()
+
+    def test_image_page_switches_all_primary_controls_between_languages(self):
+        from app.image_generation import ImageGenerationPage
+
+        class Settings:
+            def value(self, key, default=None, type=None):
+                return default
+
+            def setValue(self, key, value):
+                pass
+
+        class Engine:
+            models_dir = Path("models")
+
+            def __init__(self, _root):
+                pass
+
+            def find_image_model(self):
+                return None
+
+        with tempfile.TemporaryDirectory() as tmp, patch("app.image_generation.GenerativeEngine", Engine):
+            page = ImageGenerationPage(Settings(), tmp)
+            page.set_language("en")
+            self.assertEqual(page.model_form_label.text(), "Model:")
+            self.assertEqual(page.prompt_form_label.text(), "Prompt:")
+            self.assertEqual(page.option_labels[0].text(), "Width")
+            self.assertEqual(page.generate_button.text(), "Generate image")
+            self.assertEqual(page.preview.text(), "The generated image will appear here")
+
+            page.set_language("ru")
+            self.assertEqual(page.model_form_label.text(), "Модель:")
+            self.assertEqual(page.prompt_form_label.text(), "Промпт:")
+            self.assertEqual(page.option_labels[0].text(), "Ширина")
+            self.assertEqual(page.generate_button.text(), "Сгенерировать изображение")
+            self.assertEqual(page.preview.text(), "Здесь появится готовое изображение")
+            page.close()
+
+    def test_worker_does_not_forward_ui_language_to_generation_engine(self):
+        from app.image_generation import ImageGenerationWorker
+
+        class Engine:
+            received_options = None
+
+            def generate(self, model_path, prompt, output_path, **options):
+                self.received_options = options
+                output_path.write_bytes(b"image")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            engine = Engine()
+            worker = ImageGenerationWorker(
+                engine, root / "model.gguf", "test prompt", root / "out.png",
+                {"language": "en", "use_vulkan": False},
+            )
+            worker.run()
+            self.assertNotIn("language", engine.received_options)
+            self.assertTrue((root / "out.png").is_file())
 
 
 if __name__ == "__main__":

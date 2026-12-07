@@ -7,20 +7,24 @@ and streams responses to the unchanged UI.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import queue
 import subprocess
 import threading
+import time
 import uuid
 from collections import deque
 from pathlib import Path
 
 
+CLOSE_ACK_TIMEOUT = 2.0
+PROCESS_EXIT_TIMEOUT = 3.0
+PROCESS_TERMINATE_TIMEOUT = 2.0
+
+
 class GoModelProxy:
     def __init__(self, model_path: str | Path, executable: str | Path, *, max_seq: int = 2048):
-        self._weights = {}
-        self.progress_callback = None
-        self.decode_profiler = None
         self.last_generated_tokens = 0
         self.last_prefill_seconds = 0.0
         self.last_cancelled = False
@@ -114,7 +118,10 @@ class GoModelProxy:
         if stream is None:
             return
         for line in stream:
-            self._stderr_lines.append(line.rstrip())
+            message = line.rstrip()
+            self._stderr_lines.append(message)
+            if message:
+                logging.getLogger(__name__).info("Go engine: %s", message)
 
     def _read_stdout(self):
         try:
@@ -136,7 +143,7 @@ class GoModelProxy:
     def generate(
         self, prompt_ids, tokenizer, stop_event, emit,
         temperature=0.8, top_p=0.95, repetition_penalty=1.1,
-        max_new=256, top_k=0,
+        max_new=512, top_k=0,
     ):
         if self._closed:
             raise RuntimeError("Go inference session is closed")
@@ -192,35 +199,57 @@ class GoModelProxy:
     def close(self):
         if self._closed:
             return
-        if self._process.poll() is None:
-            try:
-                self._send({"id": "close", "op": "close"})
-                # Drain the close acknowledgement without relying on a timeout
-                # that could kill a slow but still-clean shutdown.
-                while True:
-                    line = self._messages.get()
-                    if line is None or json.loads(line).get("event") == "closed":
-                        break
-            except (BrokenPipeError, RuntimeError, json.JSONDecodeError):
-                pass
-            finally:
-                if self._process.stdin:
-                    self._process.stdin.close()
+        try:
+            if self._process.poll() is None:
                 try:
-                    self._process.wait(timeout=10)
-                except subprocess.TimeoutExpired:
-                    self._process.terminate()
-                    self._process.wait(timeout=5)
-        else:
+                    self._send({"id": "close", "op": "close"})
+                except (BrokenPipeError, RuntimeError):
+                    pass
+                else:
+                    deadline = time.monotonic() + CLOSE_ACK_TIMEOUT
+                    while self._process.poll() is None:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            logging.getLogger(__name__).warning(
+                                "Timed out waiting for Go engine close acknowledgement; terminating process"
+                            )
+                            break
+                        try:
+                            line = self._messages.get(timeout=min(0.1, remaining))
+                        except queue.Empty:
+                            continue
+                        if line is None:
+                            break
+                        try:
+                            message = json.loads(line)
+                        except json.JSONDecodeError:
+                            continue
+                        if message.get("event") == "closed":
+                            break
             if self._process.stdin:
                 self._process.stdin.close()
-        if self._process.stdout:
-            self._process.stdout.close()
-        if getattr(self._process, "stderr", None):
-            self._process.stderr.close()
-        if self._reader.is_alive():
-            self._reader.join(timeout=5)
-        if self._stderr_reader.is_alive():
-            self._stderr_reader.join(timeout=5)
-        self._closed = True
+            try:
+                self._process.wait(timeout=PROCESS_EXIT_TIMEOUT)
+            except subprocess.TimeoutExpired:
+                self._process.terminate()
+                try:
+                    self._process.wait(timeout=PROCESS_TERMINATE_TIMEOUT)
+                except subprocess.TimeoutExpired:
+                    self._process.kill()
+                    try:
+                        self._process.wait(timeout=PROCESS_TERMINATE_TIMEOUT)
+                    except subprocess.TimeoutExpired:
+                        logging.getLogger(__name__).error("Go inference process did not exit after kill")
+        finally:
+            for stream in (self._process.stdout, getattr(self._process, "stderr", None)):
+                if stream is not None:
+                    try:
+                        stream.close()
+                    except (OSError, ValueError):
+                        pass
+            if self._reader.is_alive():
+                self._reader.join(timeout=1)
+            if self._stderr_reader.is_alive():
+                self._stderr_reader.join(timeout=1)
+            self._closed = True
 

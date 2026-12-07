@@ -31,10 +31,8 @@ class InferenceSession:
     def close(self):
         if self.closed:
             return
-        if hasattr(self.model, 'close'):
+        try:
             self.model.close()
-        weights = getattr(self.model, '_weights', None)
-        if weights is not None:
-            weights.clear()
-        self.gguf.close()
-        self.closed = True
+        finally:
+            self.gguf.close()
+            self.closed = True

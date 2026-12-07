@@ -43,31 +43,52 @@ func Dequantize(raw []byte, typ uint32, elements int) ([]float32, error) {
 		return nil, fmt.Errorf("invalid tensor byte length: got %d, want %d", len(raw), count*int(bpb))
 	}
 	out := make([]float32, elements)
+	if err := DequantizeInto(raw, typ, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// DequantizeInto decodes a packed tensor into caller-owned storage. dst is
+// fully overwritten on success and must not alias raw. This lets decode paths
+// reuse a single embedding row without allocating one float slice per token.
+func DequantizeInto(raw []byte, typ uint32, dst []float32) error {
+	block, bpb, err := blockLayout(typ)
+	if err != nil {
+		return err
+	}
+	if uint64(len(dst))%block != 0 {
+		return fmt.Errorf("%d elements are not divisible by block size %d", len(dst), block)
+	}
+	count := len(dst) / int(block)
+	if len(raw) != count*int(bpb) {
+		return fmt.Errorf("invalid tensor byte length: got %d, want %d", len(raw), count*int(bpb))
+	}
 	for bi := 0; bi < count; bi++ {
 		p := raw[bi*int(bpb) : (bi+1)*int(bpb)]
-		dst := out[bi*int(block) : (bi+1)*int(block)]
+		row := dst[bi*int(block) : (bi+1)*int(block)]
 		switch typ {
 		case 0:
-			for i := range dst {
-				dst[i] = math.Float32frombits(binary.LittleEndian.Uint32(p[i*4:]))
+			for i := range row {
+				row[i] = math.Float32frombits(binary.LittleEndian.Uint32(p[i*4:]))
 			}
 		case 1:
-			for i := range dst {
-				dst[i] = half(p[i*2:])
+			for i := range row {
+				row[i] = half(p[i*2:])
 			}
 		case 2:
 			d := half(p)
 			for i := 0; i < 16; i++ {
 				v := p[2+i]
-				dst[i] = float32(int(v&15)-8) * d
-				dst[i+16] = float32(int(v>>4)-8) * d
+				row[i] = float32(int(v&15)-8) * d
+				row[i+16] = float32(int(v>>4)-8) * d
 			}
 		case 3:
 			d, m := half(p), half(p[2:])
 			for i := 0; i < 16; i++ {
 				v := p[4+i]
-				dst[i] = float32(v&15)*d + m
-				dst[i+16] = float32(v>>4)*d + m
+				row[i] = float32(v&15)*d + m
+				row[i+16] = float32(v>>4)*d + m
 			}
 		case 6, 7:
 			d := half(p)
@@ -83,15 +104,15 @@ func Dequantize(raw []byte, typ uint32, elements int) ([]float32, error) {
 				hi := (int(qh[i/8]) >> uint(i%8)) & 1
 				q := lo | (hi << 4)
 				if typ == 6 {
-					dst[i] = float32(q-16) * d
+					row[i] = float32(q-16) * d
 				} else {
-					dst[i] = float32(q)*d + m
+					row[i] = float32(q)*d + m
 				}
 			}
 		case 8:
 			d := half(p)
 			for i := 0; i < 32; i++ {
-				dst[i] = float32(int8(p[2+i])) * d
+				row[i] = float32(int8(p[2+i])) * d
 			}
 		case 12, 13:
 			d, dmin := half(p), half(p[2:])
@@ -123,7 +144,7 @@ func Dequantize(raw []byte, typ uint32, elements int) ([]float32, error) {
 						}
 						q |= int((p[16+j]>>uint(group))&1) << 4
 					}
-					dst[group*32+j] = float32(q)*(d*float32(sc)) - dmin*float32(mn)
+					row[group*32+j] = float32(q)*(d*float32(sc)) - dmin*float32(mn)
 				}
 			}
 		case 14:
@@ -149,13 +170,13 @@ func Dequantize(raw []byte, typ uint32, elements int) ([]float32, error) {
 							q = int(lo>>4) | int((hi>>6)&3)<<4
 						}
 						scale := int8(si[quad*2+j/16])
-						dst[h*128+quad*32+j] = float32(q-32) * d * float32(scale)
+						row[h*128+quad*32+j] = float32(q-32) * d * float32(scale)
 					}
 				}
 			}
 		default:
-			return nil, errors.New("unsupported GGML type")
+			return errors.New("unsupported GGML type")
 		}
 	}
-	return out, nil
+	return nil
 }

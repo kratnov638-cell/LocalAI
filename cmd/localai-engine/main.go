@@ -6,13 +6,17 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"runtime"
+	"runtime/pprof"
 	"strconv"
 	"strings"
 	"time"
 
 	"localai/internal/bridge"
 	"localai/internal/gguf"
+	"localai/internal/hwprofile"
 	"localai/internal/model"
+	"localai/internal/nativequant"
 	"localai/internal/tokenizer"
 )
 
@@ -32,8 +36,32 @@ type generator interface {
 }
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "hardware" {
+		profile := hwprofile.Current()
+		nativeErr := nativequant.Status()
+		out := map[string]any{
+			"profile":                 profile,
+			"native_compatible":       profile.NativeCompatible(),
+			"native_enabled":          nativeErr == nil,
+			"native_dll_version":      nativequant.NativeDLLVersion(),
+			"native_max_threads":      nativequant.NativeMaxThreads(),
+			"native_processor_groups": nativequant.NativeProcessorGroups(),
+		}
+		attempted, succeeded, failed := nativequant.NativeAffinityStats()
+		out["native_affinity"] = map[string]uint32{"attempted": attempted, "succeeded": succeeded, "failed": failed}
+		if nativeErr != nil {
+			out["native_status"] = nativeErr.Error()
+		} else {
+			out["native_status"] = "enabled"
+		}
+		if err := json.NewEncoder(os.Stdout).Encode(out); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) < 3 {
-		fmt.Fprintln(os.Stderr, "usage: localai-engine <inspect|tokenize|validate|forward|sequence|prefill|generate|serve|trace|matvec|matmul> <model.gguf> [arguments]")
+		fmt.Fprintln(os.Stderr, "usage: localai-engine hardware | <inspect|tokenize|validate|forward|sequence|prefill|generate|benchgen|serve|trace|matvec|matmul> <model.gguf> [arguments]")
 		os.Exit(2)
 	}
 	g, err := gguf.Open(os.Args[2])
@@ -432,6 +460,152 @@ func main() {
 			os.Exit(1)
 		}
 		_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"text": output.String(), "prompt_tokens": len(ids), "generated_tokens": m.LastGenerated(), "prefill_ms": m.LastPrefill().Milliseconds()})
+		return
+	}
+	if os.Args[1] == "benchgen" {
+		if len(os.Args) < 4 {
+			fmt.Fprintln(os.Stderr, "benchgen requires prompt text")
+			os.Exit(2)
+		}
+		maxNew, runs, warmups := 32, 3, 1
+		if len(os.Args) > 4 {
+			maxNew, err = strconv.Atoi(os.Args[4])
+			if err != nil || maxNew < 1 {
+				fmt.Fprintln(os.Stderr, "invalid max_new")
+				os.Exit(2)
+			}
+		}
+		if len(os.Args) > 5 {
+			runs, err = strconv.Atoi(os.Args[5])
+			if err != nil || runs < 1 || runs > 20 {
+				fmt.Fprintln(os.Stderr, "runs must be in [1,20]")
+				os.Exit(2)
+			}
+		}
+		if len(os.Args) > 6 {
+			warmups, err = strconv.Atoi(os.Args[6])
+			if err != nil || warmups < 0 || warmups > 10 {
+				fmt.Fprintln(os.Stderr, "warmups must be in [0,10]")
+				os.Exit(2)
+			}
+		}
+		tok, e := tokenizer.NewWithPath(g.Metadata, g.Path)
+		if e != nil {
+			fmt.Fprintln(os.Stderr, e)
+			os.Exit(1)
+		}
+		ids, e := tok.Encode(os.Args[3], nil)
+		if e != nil {
+			fmt.Fprintln(os.Stderr, e)
+			os.Exit(1)
+		}
+		arch, _ := g.Metadata["general.architecture"].(string)
+		var m generator
+		switch arch {
+		case "qwen35", "qwen3.5":
+			m, e = model.NewQwen35(g, 2048)
+		case "zaya":
+			m, e = model.NewZaya(g, 2048)
+		default:
+			m, e = model.NewDense(g, 2048)
+		}
+		if e != nil {
+			fmt.Fprintln(os.Stderr, e)
+			os.Exit(1)
+		}
+		run := func() (time.Duration, time.Duration, int, uint64, uint64, error) {
+			var before, after runtime.MemStats
+			runtime.ReadMemStats(&before)
+			started := time.Now()
+			err := m.Generate(context.Background(), ids, tok, func(string) {}, 0, 1, 1, 0, maxNew)
+			elapsed := time.Since(started)
+			runtime.ReadMemStats(&after)
+			if err != nil {
+				return elapsed, m.LastPrefill(), m.LastGenerated(), 0, 0, err
+			}
+			return elapsed, m.LastPrefill(), m.LastGenerated(), after.TotalAlloc - before.TotalAlloc, after.Mallocs - before.Mallocs, nil
+		}
+		var cpuProfile *os.File
+		if profilePath := os.Getenv("LOCALAI_CPU_PROFILE"); profilePath != "" {
+			cpuProfile, err = os.Create(profilePath)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+			if err = pprof.StartCPUProfile(cpuProfile); err != nil {
+				_ = cpuProfile.Close()
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+		}
+		for i := 0; i < warmups; i++ {
+			if _, _, _, _, _, e := run(); e != nil {
+				fmt.Fprintln(os.Stderr, e)
+				os.Exit(1)
+			}
+		}
+		type sample struct {
+			WallMS       float64 `json:"wall_ms"`
+			PrefillMS    float64 `json:"prefill_ms"`
+			DecodeMS     float64 `json:"decode_ms"`
+			Generated    int     `json:"generated_tokens"`
+			DecodeTokSec float64 `json:"decode_tokens_per_second"`
+			AllocBytes   uint64  `json:"allocated_bytes"`
+			Mallocs      uint64  `json:"mallocs"`
+		}
+		samples := make([]sample, 0, runs)
+		for i := 0; i < runs; i++ {
+			wall, prefill, generated, allocated, mallocs, e := run()
+			if e != nil {
+				fmt.Fprintln(os.Stderr, e)
+				os.Exit(1)
+			}
+			decode := wall - prefill
+			if decode < 0 {
+				decode = 0
+			}
+			tps := 0.0
+			if decode > 0 {
+				tps = float64(generated) / decode.Seconds()
+			}
+			samples = append(samples, sample{float64(wall.Microseconds()) / 1000, float64(prefill.Microseconds()) / 1000, float64(decode.Microseconds()) / 1000, generated, tps, allocated, mallocs})
+		}
+		if cpuProfile != nil {
+			pprof.StopCPUProfile()
+			if err = cpuProfile.Close(); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+		}
+		result := map[string]any{
+			"architecture": arch, "prompt_tokens": len(ids), "requested_new_tokens": maxNew,
+			"runs": runs, "warmups": warmups, "worker_limit": hwprofile.WorkerLimit(),
+			"native_workers": nativequant.NativeWorkers(0), "samples": samples,
+		}
+		if os.Getenv("LOCALAI_QWEN_PROJECTIONS") == "1" {
+			if qwen, ok := m.(*model.Qwen35); ok {
+				result["projection_stats_last_run_decode_only"] = qwen.ProjectionStats()
+			}
+		}
+		_ = json.NewEncoder(os.Stdout).Encode(result)
+		if profilePath := os.Getenv("LOCALAI_ALLOC_PROFILE"); profilePath != "" {
+			profile, profileErr := os.Create(profilePath)
+			if profileErr != nil {
+				fmt.Fprintln(os.Stderr, profileErr)
+				os.Exit(1)
+			}
+			// Write the protobuf profile consumed by `go tool pprof`. Debug level 1
+			// emits a human-readable dump that loses the normal symbolized call graph.
+			if profileErr = pprof.Lookup("allocs").WriteTo(profile, 0); profileErr != nil {
+				_ = profile.Close()
+				fmt.Fprintln(os.Stderr, profileErr)
+				os.Exit(1)
+			}
+			if profileErr = profile.Close(); profileErr != nil {
+				fmt.Fprintln(os.Stderr, profileErr)
+				os.Exit(1)
+			}
+		}
 		return
 	}
 	if os.Args[1] != "inspect" {

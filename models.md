@@ -1,115 +1,193 @@
-# LocalAI Models: Files, Downloads, and Runtime Notes
+# LocalAI Models
 
-This document describes the models supported by the current LocalAI build, with a focus on image generation through `stable-diffusion.cpp`. Model weights are not bundled with the application and are not downloaded automatically.
+This guide describes the model files and runtime constraints for the current LocalAI source tree. It separates **text chat models** (loaded by the project-owned Go engine) from **image-generation models** (run by the bundled `stable-diffusion.cpp` runtime).
 
-> **Important:** Before downloading, review the license and access requirements on each model repository. File sizes are approximate: Hugging Face may display decimal GB, while Windows reports binary GiB.
+Model weights are not included in the repository or portable release and are not downloaded automatically. Check each upstream model's license, access requirements, and exact file revision before downloading. File sizes are approximate; Hugging Face may show decimal GB while Windows reports binary GiB.
 
-## 1. Where to Store Model Files
+## 1. Model directories and discovery
 
-By default, the application uses `C:\LLM` if that directory exists. Otherwise, it uses the `models` directory in the project root. Set the `LOCALAI_MODELS_DIR` environment variable to use a different directory.
+The default model directory is:
 
-A convenient directory layout is:
+1. `C:\LLM`, if that directory exists;
+2. otherwise, the repository's `models/` directory.
+
+Set `LOCALAI_MODELS_DIR` to use another directory. Chat GGUF files are discovered from the configured model directory; image model discovery also checks the selected model's companion-file locations described below.
+
+Suggested layout:
 
 ```text
 C:\LLM\
-├── flux3-image-klein-Q3_K_gguf\
-│   ├── flux3-image-klein-Q3_K.gguf
-│   ├── Qwen3VL-4B-Instruct-Q4_K_M.gguf
-│   └── ae.safetensors
-├── sdxl-components\
-│   ├── clip\
+├── model-q4_K.gguf                         # example chat model
+├── Qwen3.5-9B-Q4_K_M.gguf                  # example chat model
+├── sd_xl_base_1.0.safetensors              # full SDXL checkpoint (optional)
+├── sdxl-components/
+│   ├── clip/
 │   │   ├── sdxl_clip_l.safetensors
 │   │   └── sdxl_clip_g.safetensors
-│   └── vae\
+│   └── vae/
 │       └── sdxl_vae.safetensors
-├── sd_xl_base_1.0.safetensors
-├── model-q4_K.gguf
-└── ... other language GGUF models
+└── flux3-image-klein-Q3_K/
+    ├── flux3-image-klein-Q3_K.gguf
+    ├── Qwen3VL-4B-Instruct-Q4_K_M.gguf
+    └── ae.safetensors
 ```
 
-The three required FLUX.3 files must be in the same directory or supplied through environment variables (see below). For SDXL components, the application searches the selected model's directory, the model root, `models/`, and `engine/generative/models/`.
+Keep files from different model families separate. A CLIP or VAE file is not interchangeable merely because its filename looks similar.
 
----
+## 2. Text chat models (Go inference)
 
-## 2. Image Generation Models
+Text models are selected in the main chat interface. They require a compatible `.gguf` file. SDXL/FLUX diffusion weights, CLIP files, and VAE files are not chat models.
 
-### 2.1. FLUX.3 Image Klein Q3_K
+### Architecture support
 
-**Status:** Experimental support.
+The current source dispatches these GGUF `general.architecture` values:
 
-FLUX.3 Klein is the primary tested option for the AMD RX 6400 4 GB configuration used with LocalAI. It is a distilled model; the standard launch configuration uses 16 Euler steps and CFG 1.0.
+| GGUF architecture | Go implementation | Support scope |
+|---|---|---|
+| `llama` | `internal/model/dense.go` | Dense transformer implementation |
+| `mistral` | `internal/model/dense.go` | Dense path; validate model-specific metadata/features |
+| `qwen2` | `internal/model/dense.go` | Dense transformer implementation |
+| `qwen3` | `internal/model/dense.go` | Dense transformer implementation |
+| `qwen35`, `qwen3.5` | `internal/model/qwen35.go` | Hybrid attention + SSM/recurrent implementation |
+| `zaya` | `internal/model/zaya.go` | Narrow legacy ZAYA1 8B Coder implementation |
 
-Exactly **three files** are required:
+`zaya` is not a general MoE implementation. Its constructor validates a specific legacy shape: 80 layers, model dimension 2048, 8 attention heads, 2 KV heads, head dimension 128, RoPE dimension 64, 16 experts, and expert FFN dimension 256. Other ZAYA shapes are rejected.
+
+### Qwen3.5 / Qwen3.8 naming and validation
+
+There is no independent `qwen38` dispatch key in the current bridge. Qwen3.8-related test and calibration code exercises the Qwen35 implementation; that is not proof that every checkpoint marketed as Qwen3.8 is compatible. Inspect the actual GGUF metadata and validate the exact file.
+
+**Important numerical caveat:** Qwen3.8 Q4_K calibration tests found a substantial numerical discrepancy in the production native v7 Q4_K path, including a greedy-generation divergence in a tested prompt. The Q8_0 native calibration results were much closer in the tested windows, but those limited tests do not prove universal correctness. Experimental Q15 Q4_K work remains outside the production loader and is not a supported default. Do not interpret a successful model load as proof of numerical parity or answer quality.
+
+### Local test checkpoint names
+
+These are example filenames observed in the project's local test inventory, not canonical upstream filenames:
+
+| Local filename | Intended family | Notes |
+|---|---|---|
+| `model-q4_K.gguf` | Saiga / Llama 3 8B, Q4_K | Dense Llama path; validate the exact file |
+| `model-q8_0.gguf` | Saiga / Llama 3 8B, Q8_0 | Dense Llama path; validate the exact file |
+| `Qwen3.5-9B-Q4_K_M.gguf` | Qwen3.5 9B | Uses the Qwen35 implementation; checkpoint-specific numerical validation remains important |
+| `Qwen3.5-9B-abliterated-vision-Q4_K_M.gguf` | Vision-tagged Qwen3.5 9B | Text-only in this application; image/video input is not implemented |
+| `zaya1-8b-coder-q6_k.gguf` | Legacy ZAYA1 8B Coder | Only the narrow ZAYA shape described above is supported; Russian output quality can be inconsistent |
+
+Download links for these locally renamed files are intentionally omitted: the filename alone does not identify the original author, exact revision, or quantization build. Use the exact source page supplied with your checkpoint rather than choosing a similarly named file at random.
+
+### GGML tensor encodings
+
+The Go GGUF tensor path currently recognizes the following block types:
+
+| GGML type ID | Encoding | Elements per block | Bytes per block | Portable Go path | Production native MatVec/MatMul |
+|---:|---|---:|---:|---|---|
+| 0 | F32 | 1 | 4 | Yes | No |
+| 1 | F16 | 1 | 2 | Yes | No |
+| 2 | Q4_0 | 32 | 18 | Yes | Yes |
+| 3 | Q4_1 | 32 | 20 | Yes | No |
+| 6 | Q5_0 | 32 | 22 | Yes | No |
+| 7 | Q5_1 | 32 | 24 | Yes | No |
+| 8 | Q8_0 | 32 | 34 | Yes | Yes |
+| 12 | Q4_K | 256 | 144 | Yes | Yes |
+| 13 | Q5_K | 256 | 176 | Yes | Yes |
+| 14 | Q6_K | 256 | 210 | Yes | Yes |
+
+Other GGML types, including IQ variants, Q2_K, Q3_K, Q8_K, and BF16, are not part of the current Go block-layout switch and are not supported by the current tensor path.
+
+### Native acceleration
+
+- Production native MatVec/MatMul is implemented for Q4_0, Q8_0, Q4_K, Q5_K, and Q6_K.
+- Native v7 additionally exposes MatVecMany for those same encodings, allowing batched processing of eligible multi-token projections during prefill.
+- F32, F16, Q4_1, Q5_0, and Q5_1 use the portable Go path in the current production nativequant API.
+- On supported Windows x64 CPUs, the loader checks OS-enabled AVX/AVX2/FMA support and prefers v7, then v6, then v5. If no compatible native library is available, portable Go kernels remain the fallback.
+- `LOCALAI_DISABLE_NATIVE=1` disables native kernels. `LOCALAI_NATIVE_QUANT_DLL` specifies an explicit DLL path. `LOCALAI_CPU_THREADS` can reduce the native worker count.
+- Experimental Q15 Q4_K code is not part of the production loader or the supported release configuration.
+
+## 3. Image-generation models
+
+Image generation is a separate subsystem. The application uses the bundled `engine/generative/bin/sd-cli.exe`; users do not need to download or select the executable. The image model picker supports the `sdxl` and `flux3` architectures described below.
+
+### 3.1. FLUX.3 Image Klein (experimental)
+
+The tested distilled Klein configuration uses a diffusion GGUF, a Qwen3-VL 4B text encoder GGUF, and a FLUX.2-family VAE. The published diffusion GGUF may not contain `general.architecture`; the image integration recognizes it from its tensor names.
+
+Required files:
 
 | File | Purpose | Approximate size |
 |---|---|---:|
 | `flux3-image-klein-Q3_K.gguf` | Main diffusion model | 2.5–2.8 GB |
 | `Qwen3VL-4B-Instruct-Q4_K_M.gguf` | Qwen3-VL 4B text encoder | 2.5 GB |
-| `ae.safetensors` | VAE from the FLUX.2 family | 336 MB |
+| `ae.safetensors` | FLUX.2-family VAE | 336 MB |
 
-Download links:
+Download sources:
 
-1. **Diffusion GGUF Q3_K:** [FLUX.3 Image Klein GGUF repository on Hugging Face](https://huggingface.co/leejet/flux-3-image-klein-GGUF/tree/main). Select the exact file `flux3-image-klein-Q3_K.gguf`, not Base, Q4, Q6, or Q8.
-2. **Qwen3-VL 4B Q4_K_M:** [Direct download of `Qwen3VL-4B-Instruct-Q4_K_M.gguf`](https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct-GGUF/resolve/main/Qwen3VL-4B-Instruct-Q4_K_M.gguf). See also the [repository page](https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct-GGUF).
-3. **VAE:** [FLUX.2-dev — `ae.safetensors`](https://huggingface.co/black-forest-labs/FLUX.2-dev/blob/main/ae.safetensors). This is a gated repository: sign in to Hugging Face and accept Black Forest Labs' FLUX Non-Commercial License terms. Do not attempt to bypass the access restriction.
+1. **Diffusion GGUF:** [FLUX.3 Image Klein GGUF repository](https://huggingface.co/leejet/flux-3-image-klein-GGUF/tree/main). Choose the exact `flux3-image-klein-Q3_K.gguf` file for the configuration described here; do not substitute Base or another quantization without checking compatibility.
+2. **Text encoder:** [Qwen3-VL 4B Q4_K_M direct download](https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct-GGUF/resolve/main/Qwen3VL-4B-Instruct-Q4_K_M.gguf) and [repository page](https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct-GGUF).
+3. **VAE:** [FLUX.2-dev `ae.safetensors`](https://huggingface.co/black-forest-labs/FLUX.2-dev/blob/main/ae.safetensors). This is a gated Hugging Face repository; sign in and accept the applicable Black Forest Labs license terms. Do not attempt to bypass access controls.
 
-Implementation documentation: [stable-diffusion.cpp — FLUX.3](https://github.com/leejet/stable-diffusion.cpp/blob/master/docs/flux3.md).
+Implementation reference: [stable-diffusion.cpp FLUX.3 documentation](https://github.com/leejet/stable-diffusion.cpp/blob/master/docs/flux3.md).
 
-**Not required:** separate CLIP-L/CLIP-G files, T5XXL, `mmproj`, or a Prompt Upsampler. Do not download FLUX.3 Base instead of Klein: Base has different recommended settings and requirements.
+Not required for the current text-to-image path: separate CLIP-L/CLIP-G, T5XXL, `mmproj`, or Prompt Upsampler files. The Qwen3-VL file here is an image-generation text encoder; it does not add image input to chat.
 
-#### Runtime Settings and Limitations
+#### Runtime behavior and limits
 
-- **CPU:** The Qwen3-VL text encoder runs on the CPU.
-- **AMD Vulkan:** The diffusion model and VAE are assigned to `vulkan0`; Qwen3-VL remains on the CPU.
-- For FLUX.3 on GPUs with 4 GB VRAM, the runtime uses `--offload-to-cpu`, `--auto-fit on`, and `--vae-tiling`.
-- The RX 6400 has a separate Vulkan memory budget of **2.7 GiB**. Do not raise it to the SDXL value of 3.2 GiB: in the tested configuration, that caused insufficient working memory.
-- Standard Klein settings: **16 steps, Euler sampler, CFG 1.0**. The step count is fixed in the UI and the negative prompt is disabled.
-- In CPU-only mode, Vulkan is not used and generation can be significantly slower.
-- The "Vulkan + CPU" mode distributes pipeline stages between devices; it does not run the same diffusion layers on the CPU and GPU simultaneously.
+- The standard distilled Klein configuration is 16 Euler steps and CFG 1.0. The UI fixes the step count and disables the negative-prompt field for this model.
+- CPU mode runs the pipeline on CPU.
+- With AMD Vulkan enabled, diffusion and VAE are assigned to `vulkan0`; Qwen3-VL remains on CPU.
+- The Vulkan path uses CPU weight offload, runtime auto-fit, and VAE tiling. The FLUX.3 Vulkan memory budget is 2.7 GiB in the current integration.
+- The 2.7 GiB setting completed a local 512×512 RX 6400 4 GB test; this is a single smoke-test result, not a performance or resolution guarantee.
+- Vulkan mode assigns separate pipeline stages to devices. It does not split the same diffusion layer graph across CPU and GPU.
+- Higher resolutions can exceed the available memory/workspace on a 4 GB card. The 512×512 result should not be interpreted as evidence that 1024×1024 works on the same hardware.
 
-Tested configuration: RX 6400 4 GB, 512×512, 16 steps, seed 42. The test generation took approximately 94 seconds. This is a single local test result, not a speed guarantee.
+The application searches for the Qwen3-VL GGUF and VAE in the selected model's directory, the configured model directory, the repository `models/` directory, and `engine/generative/models/`. You can override discovery with:
 
-#### Troubleshooting Checklist
+```powershell
+$env:LOCALAI_FLUX3_LLM = 'C:\LLM\flux3-image-klein-Q3_K\Qwen3VL-4B-Instruct-Q4_K_M.gguf'
+$env:LOCALAI_FLUX3_VAE = 'C:\LLM\flux3-image-klein-Q3_K\ae.safetensors'
+```
 
-1. Check the exact names of all three files and make sure they do not have duplicate extensions such as `.gguf.gguf`.
-2. Make sure the VAE is `ae.safetensors` from FLUX.2/FLUX.3, not an SDXL VAE.
-3. Make sure the Qwen file is the Qwen3-VL 4B GGUF text encoder, not a regular text-only Qwen model or an `mmproj` file.
-4. If the VAE download is unavailable, check gated-repository access and license acceptance in your Hugging Face account.
-5. If Vulkan is not detected, run `engine\generative\bin\sd-cli.exe --list-devices`, check the AMD driver, and verify that the runtime includes the Vulkan backend. To test CPU mode, turn off the AMD Vulkan setting in the application.
+### 3.2. SDXL full checkpoint (`.safetensors` / `.ckpt`)
 
-### 2.2. SDXL — Full `.safetensors` Checkpoint
+A full SDXL checkpoint is the simplest SDXL setup because the checkpoint contains the required pipeline components. Separate CLIP and VAE files are not required for this path.
 
-This is the simplest way to use SDXL: a single full checkpoint already contains the required pipeline components. Separate CLIP and VAE files are **not required**.
+Example file:
 
-| File | Size |
+| File | Approximate size |
 |---|---:|
-| `sd_xl_base_1.0.safetensors` | About 6.94 GB |
+| `sd_xl_base_1.0.safetensors` | 6.94 GB |
 
-Download: [Official Stability AI — SDXL Base 1.0](https://huggingface.co/stabilityai/stable-diffusion-xl-base-1.0/blob/main/sd_xl_base_1.0.safetensors). A copy is also available from [HyperX-Sentience/SDXL-GGUF](https://huggingface.co/HyperX-Sentience/SDXL-GGUF/blob/main/sd_xl_base_1.0.safetensors).
+Download: [Official Stability AI SDXL Base 1.0 checkpoint](https://huggingface.co/stabilityai/stable-diffusion-xl-base-1.0/blob/main/sd_xl_base_1.0.safetensors). A copy is also listed by [HyperX-Sentience/SDXL-GGUF](https://huggingface.co/HyperX-Sentience/SDXL-GGUF/blob/main/sd_xl_base_1.0.safetensors).
 
-Select this `.safetensors` file in the UI. LocalAI passes it to the runtime through `--model`. Do not rename a standalone SDXL diffusion GGUF to `.safetensors`: it is a different format and uses a different integration path.
+Select the full checkpoint in the Image generation tab. LocalAI passes it to `stable-diffusion.cpp` through `--model`. Do not rename a standalone diffusion GGUF to `.safetensors`; the two formats use different loading paths.
 
-### 2.3. SDXL — Standalone Diffusion GGUF
+### 3.3. SDXL standalone diffusion GGUF
 
-If you use a standalone GGUF model, such as `sdxl_base_1.0_Q4_K_S.gguf`, it contains only the diffusion/UNet component. **Three additional files** are required:
+A standalone SDXL diffusion GGUF contains the diffusion/UNet component only. It requires three compatible companion files:
 
 | File | Purpose | Approximate size |
 |---|---|---:|
-| `sdxl_base_1.0_Q4_K_S.gguf` | Diffusion/UNet model | Depends on quantization |
+| `sdxl_base_1.0_Q4_K_S.gguf` | Diffusion/UNet | Depends on quantization |
 | `sdxl_clip_l.safetensors` | CLIP-L | 247 MB |
 | `sdxl_clip_g.safetensors` | CLIP-G | 1.39 GB |
 | `sdxl_vae.safetensors` | VAE | 167 MB |
 
-Companion files from the tested set:
+Companion downloads from the tested repository:
 
-- [CLIP-L — direct download](https://huggingface.co/HyperX-Sentience/SDXL-GGUF/resolve/main/clip/sdxl_clip_l.safetensors)
-- [CLIP-G — direct download](https://huggingface.co/HyperX-Sentience/SDXL-GGUF/resolve/main/clip/sdxl_clip_g.safetensors)
-- [VAE — direct download](https://huggingface.co/HyperX-Sentience/SDXL-GGUF/resolve/main/vae/sdxl_vae.safetensors)
+- [CLIP-L](https://huggingface.co/HyperX-Sentience/SDXL-GGUF/resolve/main/clip/sdxl_clip_l.safetensors)
+- [CLIP-G](https://huggingface.co/HyperX-Sentience/SDXL-GGUF/resolve/main/clip/sdxl_clip_g.safetensors)
+- [VAE](https://huggingface.co/HyperX-Sentience/SDXL-GGUF/resolve/main/vae/sdxl_vae.safetensors)
 - [SDXL-GGUF repository](https://huggingface.co/HyperX-Sentience/SDXL-GGUF)
 
-The recommended layout is `C:\LLM\sdxl-components\clip\` for the two CLIP files and `C:\LLM\sdxl-components\vae\` for the VAE. You can also store the components beside the GGUF model or in one of LocalAI's standard search directories.
+Suggested layout:
 
-If automatic discovery selects the wrong files, or if your components are stored in non-standard locations, set their full paths through environment variables:
+```text
+C:\LLM\sdxl-components\
+├── clip\
+│   ├── sdxl_clip_l.safetensors
+│   └── sdxl_clip_g.safetensors
+└── vae\
+    └── sdxl_vae.safetensors
+```
+
+The integration searches the selected model's directory, the configured model directory, the repository `models/` directory, and `engine/generative/models/`. Set explicit paths if automatic discovery is ambiguous:
 
 ```powershell
 $env:LOCALAI_SDXL_CLIP_L = 'C:\LLM\sdxl-components\clip\sdxl_clip_l.safetensors'
@@ -117,77 +195,81 @@ $env:LOCALAI_SDXL_CLIP_G = 'C:\LLM\sdxl-components\clip\sdxl_clip_g.safetensors'
 $env:LOCALAI_SDXL_VAE   = 'C:\LLM\sdxl-components\vae\sdxl_vae.safetensors'
 ```
 
-Unlike FLUX.3, SDXL retains the regular step-count and negative-prompt settings. The current SDXL Vulkan memory budget is **3.2 GiB**. Do not change SDXL settings when tuning FLUX.3.
+SDXL retains the regular steps and negative-prompt controls. Its current Vulkan memory budget is 3.2 GiB; this is separate from the lower FLUX.3 budget.
 
----
+## 4. CPU and AMD Vulkan modes
 
-## 3. Language GGUF Models (Chat)
+The image-generation backend is CPU by default. When AMD Vulkan is enabled, the current stage placement is:
 
-Text models are selected in the main chat interface, not in the Image generation tab. Each requires one compatible `.gguf` file; CLIP, VAE, and diffusion models are unrelated to chat inference.
+| Mode | Diffusion | Text encoder(s) | VAE |
+|---|---|---|---|
+| CPU | CPU | CPU | CPU |
+| AMD Vulkan + CPU (SDXL) | Vulkan | CPU | Vulkan |
+| AMD Vulkan + CPU (FLUX.3 Klein) | Vulkan | CPU | Vulkan |
 
-Current local test filenames listed in the project README:
-
-| Local filename | Family / purpose | Implementation status |
-|---|---|---|
-| `model-q4_K.gguf` | Saiga / Llama 3 8B, Q4_K | Text generation supported |
-| `model-q8_0.gguf` | Saiga / Llama 3 8B, Q8_0 | Text generation supported |
-| `Qwen3.5-9B-Q4_K_M.gguf` | Qwen3.5 9B | Text implementation; numerical accuracy requires further validation |
-| `Qwen3.5-9B-abliterated-vision-Q4_K_M.gguf` | Qwen3.5 9B vision-tagged | Text only; image/video processing is not implemented |
-| `zaya1-8b-coder-q6_k.gguf` | ZAYA1 8B Coder, Q6_K | Text generation supported; Russian output quality may be inconsistent |
-
-The project has dedicated implementations for these architectures: Llama (including the supported Mistral path), Qwen2, Qwen3, Qwen3.5, and ZAYA. Compatibility depends on the GGUF architecture metadata and tensor types, not just the filename. An arbitrary GGUF file is not guaranteed to run.
-
-**Download links for these locally renamed checkpoints are intentionally not listed here:** a local filename alone is not enough to reliably identify the original author, exact revision, and quantization. Do not download a random model with a similar name. Use the source page supplied by the author of your specific model build, and check its license.
-
-### Qwen3-VL in FLUX.3 Is a Separate Component
-
-The `Qwen3VL-4B-Instruct-Q4_K_M.gguf` file in the FLUX.3 section is used as the **image-generation text encoder**. It does not replace a chat model and does not add visual input support to LocalAI chat. The current text-to-image pipeline does not require an `mmproj` file.
-
----
-
-## 4. Runtime and Vulkan
-
-Image generation uses the runtime already bundled with the project at `engine/generative/bin/sd-cli.exe`. Users do not need to select the executable manually. In this build, the runtime was compiled with Vulkan support:
-
-- `GGML_VULKAN=ON`
-- Vulkan SDK used for the build: `1.4.363.0`
-- `stable-diffusion.cpp` source revision: commit `77b72a2`
-
-To check available devices in PowerShell (from the project root):
+The bundled runtime must expose a Vulkan device, and a compatible GPU driver must be installed. Check detected devices from the repository root:
 
 ```powershell
 .\engine\generative\bin\sd-cli.exe --list-devices
 ```
 
-If the output lists `Vulkan0` with AMD Radeon RX 6400, the runtime can see the GPU. Having Vulkan installed in Windows or having the SDK installed does not by itself mean that a particular `sd-cli.exe` binary was built with Vulkan support.
+A Vulkan SDK installation alone does not make an arbitrary `sd-cli.exe` binary Vulkan-enabled. The current bundled runtime includes `ggml-vulkan.dll`. If Vulkan is unavailable or generation fails, turn off the AMD Vulkan option and retry in CPU mode. CPU mode may be substantially slower.
 
-### How CPU / AMD Vulkan Mode Works
+Do not assume the same resolution or VRAM budget works for SDXL and FLUX.3. The current integration uses 3.2 GiB for SDXL and 2.7 GiB for FLUX.3 Klein.
 
-| Mode | Diffusion | Text encoder | VAE |
-|---|---|---|---|
-| CPU | CPU | CPU | CPU |
-| AMD Vulkan + CPU (SDXL) | Vulkan | CPU | Vulkan |
-| AMD Vulkan + CPU (FLUX.3) | Vulkan | CPU | Vulkan |
+## 5. Troubleshooting
 
-If VRAM is insufficient, turn Vulkan off and retry on the CPU. Lowering the image resolution also reduces memory pressure. Do not run multiple heavy image generations simultaneously on a 4 GB GPU.
+### Chat model does not load
 
----
+1. Confirm that the file is a complete GGUF and that its extension is not duplicated (for example, `.gguf.gguf`).
+2. Inspect the actual metadata and tensor types; the filename does not determine compatibility.
+3. Confirm that `general.architecture` is one of the implemented keys and that all tensor types are listed in the GGML table above.
+4. Run the Go engine's inspection and validation commands from the repository root:
 
-## 5. Post-Installation Checks
+   ```powershell
+   .\build\localai-engine.exe inspect 'C:\LLM\your-model.gguf'
+   .\build\localai-engine.exe validate 'C:\LLM\your-model.gguf'
+   ```
 
-1. Make sure each file has downloaded completely and is not only a few kilobytes in size (an HTML error page can sometimes be saved instead of the actual model weights).
-2. Verify the filename and extension against the tables above.
-3. Open LocalAI and go to the **Image generation** tab.
-4. Select the required diffusion model. On first launch, FLUX.3 may be discovered automatically if it is in the model root or one of its immediate subdirectories.
-5. For the RX 6400, enable **AMD Vulkan (GPU + CPU)**. For troubleshooting, you can test CPU-only mode first.
-6. After generation, make sure the image appears in `generated_images/` and can be opened.
+5. Check `logs/localai.log` and the Console / Logs tab for the exact loading error.
 
-If generation fails, open the Console / Logs tab. The launch command and `sd-cli` messages are written to the log. First look for missing-component messages, Vulkan device errors, VRAM errors, and model-weight loading failures.
+### FLUX.3 model or companions are not found
 
-## 6. General Notes
+1. Check that the three required files are complete and in the same model folder, or set `LOCALAI_FLUX3_LLM` and `LOCALAI_FLUX3_VAE`.
+2. Confirm that the VAE is the FLUX.2-family `ae.safetensors`, not an SDXL VAE.
+3. Confirm that the text encoder is the Qwen3-VL 4B GGUF, not a regular chat Qwen checkpoint or an `mmproj` file.
+4. If the VAE download is blocked, check Hugging Face sign-in and the gated repository's license/access requirements.
 
-- Avoid mixing CLIP, VAE, and diffusion GGUF files from different model families: matching filenames do not imply compatibility.
-- Do not use an SDXL VAE with FLUX.3, or a FLUX VAE with SDXL.
-- Do not rename files just to make their extensions match. The actual file format is determined by its contents, not its name.
-- Keep model weights outside the source-code directory. Model directories and generated images are excluded from Git.
-- Before redistributing model weights, check the license of each model and any additional terms for its quantized version.
+### SDXL standalone GGUF reports missing components
+
+1. Confirm that CLIP-L, CLIP-G, and VAE files are present.
+2. Keep the files in the suggested `sdxl-components` layout or set the three `LOCALAI_SDXL_*` variables.
+3. Do not mix SDXL components with FLUX files.
+
+### Vulkan generation fails
+
+1. Run `sd-cli.exe --list-devices` and confirm that a Vulkan device is listed.
+2. Update/check the GPU driver and confirm that the packaged runtime has its Vulkan DLLs.
+3. Retry with AMD Vulkan disabled to distinguish a model/setup issue from a GPU backend or memory issue.
+4. Lower the resolution if the model exceeds available GPU memory/workspace. A successful 512×512 FLUX.3 run does not establish 1024×1024 support on a 4 GB GPU.
+
+## 6. Validation guidance
+
+A model should not be called fully supported merely because its GGUF metadata can be read or its constructor succeeds. For a new text checkpoint, validate the exact file and quantization with:
+
+1. GGUF architecture, tensor names/shapes, and type IDs;
+2. tokenizer and chat-template behavior;
+3. portable Go versus native kernel numerical comparisons;
+4. greedy token parity over representative prompts and decode lengths;
+5. prefill, decode, KV/SSM state, cancellation/reset, and sampling tests;
+6. real-hardware quality and performance measurements.
+
+For image models, verify the exact diffusion checkpoint and all companion files, then test CPU and Vulkan separately at the intended resolution. Record GPU model, driver, memory budget, steps, sampler, CFG, and output dimensions when reporting results.
+
+## 7. General notes
+
+- Never mix CLIP, VAE, or diffusion files from different model families.
+- Do not use an SDXL VAE with FLUX.3 or a FLUX VAE with SDXL.
+- Do not rename files merely to change their apparent format; the runtime reads the actual file contents.
+- Keep model weights outside the source-code directory where practical. Model directories and generated images are local data and are excluded from Git.
+- Review the license of every model and quantized checkpoint before downloading or redistributing it.

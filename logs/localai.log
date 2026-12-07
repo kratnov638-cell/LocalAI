@@ -2480,3 +2480,27 @@ RuntimeError: Go inference process exited during model load (code None)
 2026-11-04 23:11:58,467 INFO engine.generative.engine: sd-cli: [I] generate_image completed in 208.05s --- image.cpp:1140
 2026-11-04 23:11:58,831 INFO engine.generative.engine: sd-cli: [I] save result image 0 to 'C:\LocalAI\generated_images\image_20261104_230829_926200.png' (success) --- main.cpp:495
 2026-11-04 23:11:58,831 INFO engine.generative.engine: sd-cli: [I] 1/1 images saved --- main.cpp:571
+2026-11-18 23:06:07,828 INFO app.window: Selected model: C:\LLM\Nanbeige_Nanbeige4.3-33B-Q6_K_L.gguf
+2026-11-18 23:06:13,900 INFO app.window: Opening model: C:\LLM\Nanbeige_Nanbeige4.3-33B-Q6_K_L.gguf
+2026-11-18 23:06:16,706 INFO engine.go_bridge: Go engine: [LocalAI hardware] os=windows arch=amd64 logical_cpus=8 groups=[0] group_cpus=[8] affinity_probe_failures=0 affinity_restore_failures=0 GOMAXPROCS=8 workers=8 AVX=true AVX2=true FMA=true SSE4.2=true RAM=31.9GiB available=21.5GiB; native_quant=enabled
+2026-11-18 23:06:16,932 INFO app.window: Generation started; prompt_tokens=15
+2026-11-18 23:12:43,670 INFO engine.go_bridge: Go engine: [LocalAI native] dll=v6 capacity=8 groups=1 affinity_attempted=0 succeeded=0 failed=0
+2026-11-18 23:12:43,670 INFO app.window: Generation finished; output_tokens=22; prefill_s=32.208; decode_s=354.530; decode_tok_s=0.062; total_tok_s=0.057
+2026-11-20 00:21:59,555 INFO app.window: Selected model: C:\LLM\Qwen3.5-9B-abliterated-vision-Q4_K_M.gguf
+2026-11-20 00:22:13,398 INFO app.window: Opening model: C:\LLM\Qwen3.5-9B-abliterated-vision-Q4_K_M.gguf
+2026-11-20 00:22:19,657 INFO engine.go_bridge: Go engine: [LocalAI hardware] os=windows arch=amd64 logical_cpus=8 groups=[0] group_cpus=[8] affinity_probe_failures=0 affinity_restore_failures=0 GOMAXPROCS=8 workers=8 AVX=true AVX2=true FMA=true SSE4.2=true RAM=31.9GiB available=23.8GiB; native_quant=enabled
+2026-11-20 00:22:19,767 INFO app.window: Generation started; prompt_tokens=78
+2026-11-20 00:23:35,803 INFO engine.go_bridge: Go engine: [LocalAI native] dll=v6 capacity=8 groups=1 affinity_attempted=0 succeeded=0 failed=0
+2026-11-20 00:23:35,803 INFO app.window: Generation finished; output_tokens=194; prefill_s=17.838; decode_s=58.198; decode_tok_s=3.333; total_tok_s=2.551
+2026-11-20 00:23:43,025 INFO app.window: Selected model: C:\LLM\zaya1-8b-coder-q6_k.gguf
+2026-11-20 00:23:46,960 INFO app.window: Opening model: C:\LLM\zaya1-8b-coder-q6_k.gguf
+2026-11-20 00:23:55,673 INFO engine.go_bridge: Go engine: [LocalAI hardware] os=windows arch=amd64 logical_cpus=8 groups=[0] group_cpus=[8] affinity_probe_failures=0 affinity_restore_failures=0 GOMAXPROCS=8 workers=8 AVX=true AVX2=true FMA=true SSE4.2=true RAM=31.9GiB available=23.7GiB; native_quant=enabled
+2026-11-20 00:23:55,832 INFO app.window: Generation started; prompt_tokens=38
+2026-11-20 00:24:02,042 INFO engine.go_bridge: Go engine: [LocalAI native] dll=v6 capacity=8 groups=1 affinity_attempted=0 succeeded=0 failed=0
+2026-11-20 00:24:02,043 INFO app.window: Generation finished; output_tokens=23; prefill_s=3.937; decode_s=2.273; decode_tok_s=10.118; total_tok_s=3.704
+2026-11-20 00:25:01,214 INFO app.window: Selected model: C:\LLM\model-q4_K.gguf
+2026-11-20 00:25:11,473 INFO app.window: Opening model: C:\LLM\model-q4_K.gguf
+2026-11-20 00:25:15,818 INFO engine.go_bridge: Go engine: [LocalAI hardware] os=windows arch=amd64 logical_cpus=8 groups=[0] group_cpus=[8] affinity_probe_failures=0 affinity_restore_failures=0 GOMAXPROCS=8 workers=8 AVX=true AVX2=true FMA=true SSE4.2=true RAM=31.9GiB available=22.1GiB; native_quant=enabled
+2026-11-20 00:25:15,942 INFO app.window: Generation started; prompt_tokens=20
+2026-11-20 00:26:38,513 INFO engine.go_bridge: Go engine: [LocalAI native] dll=v6 capacity=8 groups=1 affinity_attempted=0 succeeded=0 failed=0
+2026-11-20 00:26:38,513 INFO app.window: Generation finished; output_tokens=256; prefill_s=6.327; decode_s=76.244; decode_tok_s=3.358; total_tok_s=3.100

@@ -8,28 +8,38 @@ import (
 	"os"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 )
 
 type pair struct{ a, b string }
+type unigramNode struct {
+	children map[byte]*unigramNode
+	id       int
+}
 type Special struct {
 	Text string
 	ID   int
 }
 
 type Tokenizer struct {
-	Tokens      []string
-	Vocab       map[string]int
-	Ranks       map[pair]int
-	BOS, EOS    int
-	AddBOS      bool
-	Pre, Model  string
-	ByteEncoder map[byte]rune
-	ByteDecoder map[rune]byte
-	Special     []Special
-	StopIDs     map[int]bool
-	prePatterns []*regexp.Regexp
+	Tokens       []string
+	Vocab        map[string]int
+	Ranks        map[pair]int
+	BOS, EOS     int
+	AddBOS       bool
+	Pre, Model   string
+	ByteEncoder  map[byte]rune
+	ByteDecoder  map[rune]byte
+	Special      []Special
+	StopIDs      map[int]bool
+	prePatterns  []*regexp.Regexp
+	Unigram      bool
+	AddSpace     bool
+	Scores       []float64
+	unigramRoot  *unigramNode
+	byteFallback [256]int
 }
 
 func New(metadata map[string]any) (*Tokenizer, error) {
@@ -38,6 +48,9 @@ func New(metadata map[string]any) (*Tokenizer, error) {
 		return nil, fmt.Errorf("GGUF has no tokenizer.ggml.tokens")
 	}
 	t := &Tokenizer{Vocab: map[string]int{}, Ranks: map[pair]int{}, BOS: 1, EOS: 2, Pre: "default", StopIDs: map[int]bool{}}
+	for i := range t.byteFallback {
+		t.byteFallback[i] = -1
+	}
 	for i, v := range raw {
 		s, ok := v.(string)
 		if !ok {
@@ -82,6 +95,21 @@ func New(metadata map[string]any) (*Tokenizer, error) {
 	if v, ok := metadata["tokenizer.ggml.model"].(string); ok {
 		t.Model = strings.ToLower(v)
 	}
+	if v, ok := metadata["tokenizer.ggml.add_space_prefix"].(bool); ok {
+		t.AddSpace = v
+	}
+	if scores, ok := metadata["tokenizer.ggml.scores"].([]any); ok && len(scores) == len(t.Tokens) {
+		t.Scores = make([]float64, len(scores))
+		for i, value := range scores {
+			t.Scores[i] = numericScore(value)
+		}
+	}
+	// SentencePiece Unigram GGUFs carry token scores and byte-fallback entries,
+	// but no BPE merges. Keep the existing byte-level BPE and Gemma4 paths intact.
+	t.Unigram = t.Model == "llama" && len(t.Scores) == len(t.Tokens) && len(t.Ranks) == 0
+	if t.Unigram {
+		t.initUnigram()
+	}
 	t.initBytes()
 	t.initSpecial()
 	t.StopIDs[t.EOS] = true
@@ -98,6 +126,45 @@ func New(metadata map[string]any) (*Tokenizer, error) {
 	}
 	t.initPrePatterns()
 	return t, nil
+}
+
+func numericScore(v any) float64 {
+	switch n := v.(type) {
+	case float64:
+		return n
+	case float32:
+		return float64(n)
+	case int:
+		return float64(n)
+	case int32:
+		return float64(n)
+	case int64:
+		return float64(n)
+	}
+	return -1e9
+}
+
+func (t *Tokenizer) initUnigram() {
+	t.unigramRoot = &unigramNode{children: map[byte]*unigramNode{}, id: -1}
+	for id, token := range t.Tokens {
+		if strings.HasPrefix(token, "<0x") && strings.HasSuffix(token, ">") && len(token) == 6 {
+			if value, err := strconv.ParseUint(token[3:5], 16, 8); err == nil {
+				t.byteFallback[byte(value)] = id
+			}
+			continue
+		}
+		if token == "" || (strings.HasPrefix(token, "<") && strings.HasSuffix(token, ">")) {
+			continue
+		}
+		node := t.unigramRoot
+		for _, b := range []byte(token) {
+			if node.children[b] == nil {
+				node.children[b] = &unigramNode{children: map[byte]*unigramNode{}, id: -1}
+			}
+			node = node.children[b]
+		}
+		node.id = id
+	}
 }
 
 // NewWithPath preserves the legacy tokenizer.json fallback for GGUF files
@@ -291,6 +358,9 @@ func (t *Tokenizer) bpe(word string) []string {
 }
 func (t *Tokenizer) encodePlain(text string) ([]int, error) {
 	out := []int{}
+	if t.Unigram {
+		return t.encodeUnigram(text)
+	}
 	if t.Model == "gemma4" {
 		for _, s := range t.bpe(strings.ReplaceAll(text, " ", "▁")) {
 			id, ok := t.Vocab[s]
@@ -313,6 +383,63 @@ func (t *Tokenizer) encodePlain(text string) ([]int, error) {
 			}
 			out = append(out, id)
 		}
+	}
+	return out, nil
+}
+
+func (t *Tokenizer) encodeUnigram(text string) ([]int, error) {
+	out := []int{}
+	if t.AddSpace && text != "" && !strings.HasPrefix(text, " ") {
+		text = " " + text
+	}
+	text = strings.ReplaceAll(text, " ", "▁")
+	b := []byte(text)
+	const impossible = -1e300
+	dp := make([]float64, len(b)+1)
+	prev := make([]int, len(b)+1)
+	prevPos := make([]int, len(b)+1)
+	for i := range dp {
+		dp[i] = impossible
+		prev[i] = -1
+	}
+	dp[0] = 0
+	for pos := 0; pos < len(b); pos++ {
+		if dp[pos] == impossible {
+			continue
+		}
+		node := t.unigramRoot
+		for end := pos; end < len(b); end++ {
+			node = node.children[b[end]]
+			if node == nil {
+				break
+			}
+			if node.id >= 0 {
+				score := t.Scores[node.id]
+				if candidate := dp[pos] + score; candidate > dp[end+1] {
+					dp[end+1], prev[end+1], prevPos[end+1] = candidate, node.id, pos
+				}
+			}
+		}
+		// SentencePiece byte fallback guarantees coverage even for unseen bytes.
+		if id := t.byteFallback[b[pos]]; id >= 0 {
+			if candidate := dp[pos] - 1e6; candidate > dp[pos+1] {
+				dp[pos+1], prev[pos+1], prevPos[pos+1] = candidate, id, pos
+			}
+		}
+	}
+	if prev[len(b)] < 0 && len(b) > 0 {
+		return nil, fmt.Errorf("SentencePiece tokenizer cannot encode input near byte %d", len(b))
+	}
+	for pos := len(b); pos > 0; {
+		id := prev[pos]
+		if id < 0 {
+			return nil, fmt.Errorf("SentencePiece tokenizer has no path at byte %d", pos)
+		}
+		out = append(out, id)
+		pos = prevPos[pos]
+	}
+	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
+		out[i], out[j] = out[j], out[i]
 	}
 	return out, nil
 }
@@ -353,6 +480,25 @@ func (t *Tokenizer) Encode(text string, addBOS *bool) ([]int, error) {
 }
 
 func (t *Tokenizer) Decode(ids []int) string {
+	if t.Unigram {
+		var out strings.Builder
+		for _, id := range ids {
+			if id < 0 || id >= len(t.Tokens) {
+				continue
+			}
+			s := t.Tokens[id]
+			if strings.HasPrefix(s, "<0x") && strings.HasSuffix(s, ">") && len(s) == 6 {
+				if v, err := strconv.ParseUint(s[3:5], 16, 8); err == nil {
+					out.WriteByte(byte(v))
+				}
+				continue
+			}
+			if !t.isSpecial(s) {
+				out.WriteString(strings.ReplaceAll(s, "▁", " "))
+			}
+		}
+		return strings.TrimPrefix(strings.ToValidUTF8(out.String(), "�"), " ")
+	}
 	if t.Model == "gemma4" {
 		var b strings.Builder
 		for _, id := range ids {
@@ -403,7 +549,10 @@ func (t *Tokenizer) isSpecial(s string) bool {
 }
 
 // Decoder preserves incomplete UTF-8 sequences across generated token pieces.
-type Decoder struct{ pending []byte }
+type Decoder struct {
+	pending []byte
+	started bool
+}
 
 func (t *Tokenizer) NewDecoder() *Decoder { return &Decoder{} }
 func (t *Tokenizer) DecodeToken(id int, d *Decoder) string {
@@ -411,6 +560,53 @@ func (t *Tokenizer) DecodeToken(id int, d *Decoder) string {
 		return ""
 	}
 	s := t.Tokens[id]
+	if t.Unigram {
+		if strings.HasPrefix(s, "<0x") && strings.HasSuffix(s, ">") && len(s) == 6 {
+			v, err := strconv.ParseUint(s[3:5], 16, 8)
+			if err != nil {
+				return ""
+			}
+			d.pending = append(d.pending, byte(v))
+		} else {
+			if t.isSpecial(s) {
+				return s
+			}
+			prefix := strings.ReplaceAll(s, "▁", " ")
+			if len(d.pending) > 0 {
+				prefix = strings.ToValidUTF8(string(d.pending), "�") + prefix
+				d.pending = nil
+			}
+			if !d.started {
+				prefix = strings.TrimPrefix(prefix, " ")
+			}
+			d.started = d.started || prefix != ""
+			return prefix
+		}
+		if utf8.Valid(d.pending) {
+			out := string(d.pending)
+			d.pending = nil
+			if !d.started {
+				out = strings.TrimPrefix(out, " ")
+			}
+			d.started = d.started || out != ""
+			return out
+		}
+		n := 0
+		for n < len(d.pending) {
+			if !utf8.FullRune(d.pending[n:]) {
+				break
+			}
+			_, size := utf8.DecodeRune(d.pending[n:])
+			n += size
+		}
+		out := string(d.pending[:n])
+		d.pending = append(d.pending[:0], d.pending[n:]...)
+		if !d.started {
+			out = strings.TrimPrefix(out, " ")
+		}
+		d.started = d.started || out != ""
+		return out
+	}
 	if t.Model == "gemma4" {
 		if s == "<bos>" || s == "<eos>" || s == "<pad>" || s == "<unk>" {
 			return ""

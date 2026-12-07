@@ -1,4 +1,11 @@
+import os
 import unittest
+
+# test_chat_template imports app.window (and therefore PySide6) at module
+# import time. Select the native Windows Qt platform before that import; a
+# later setUpClass assignment in the image tests would be too late.
+if os.name == "nt":
+    os.environ["QT_QPA_PLATFORM"] = "windows"
 
 from app.window import (
     append_user_message, format_chat, generation_settings_for_model, is_followup_request,

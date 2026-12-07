@@ -6,10 +6,15 @@ import (
 	"fmt"
 	"math"
 	"math/rand"
+	"os"
 	"strings"
+	"sync"
 	"time"
 
+	"localai/internal/experimental/lowbitnative"
+	"localai/internal/experimental/ssmnative"
 	"localai/internal/gguf"
+	"localai/internal/nativequant"
 	"localai/internal/tokenizer"
 )
 
@@ -21,7 +26,16 @@ type Qwen35 struct {
 	Layers, Dim, FFN, Heads, KVHeads, HeadDim, RopeDim int
 	KeyHeads, KeyDim, ValueHeads, ValueDim, ConvKernel int
 	Epsilon, RopeBase                                  float64
-	MaxSeq, cacheLen                                   int
+	MaxSeq                                             int
+	ropeCoefficients                                   *ropeTable
+	attnScores                                         []float64
+	attnOutput                                         []float32
+	ssmMixed                                           []float32
+	ssmQ, ssmK                                         []float32
+	ssmBeta, ssmDecay                                  []float32
+	ssmCore, ssmPredicted, ssmDelta                    []float32
+	fullQ, fullGate, fullK                             []float32
+	normScratch                                        []float32
 	lastPrefill                                        time.Duration
 	lastGenerated                                      int
 	full                                               map[int]bool
@@ -29,6 +43,58 @@ type Qwen35 struct {
 	convState                                          map[int][]float32 // [kernel-1][qkv_width]
 	recurrent                                          map[int][]float32 // [value_head][key_dim][value_dim]
 	weights                                            map[string][]float32
+	matScratch                                         map[string][]float32
+	layerPrefixes                                      []string
+	biasNames                                          map[string]string
+	embeddingRaw                                       []byte
+	embeddingDataTried                                 bool
+	embeddingScratch                                   []float32
+	embeddingPacked                                    []byte
+	profileProjections                                 bool
+	projectionStats                                    map[string]Qwen35ProjectionStat
+	projectionObserver                                 func(string, []float32)                           // opt-in calibration hook; nil in normal inference
+	projectionOverride                                 func(name string, x, dst []float32) (bool, error) // nil-default test-only decode hook
+	tokenObserver                                      func(int)                                         // nil-default test-only sampled-token observer
+	ssmWorkers                                         int
+	ssmHeadScratch                                     []float32
+	ssmFactorScratch                                   []float32
+	ssmNative                                          bool // opt-in ABI v8 AVX2 path; requires LOCALAI_QWEN38_SSM_NATIVE=1 and an explicit candidate DLL
+	ssmWait                                            sync.WaitGroup
+	ssmPool                                            *qwen35SSMHeadPool
+	attnWorkers                                        int
+	attnScoreScratch                                   []float64
+}
+
+// Qwen35ProjectionStat is an opt-in decode diagnostic. It measures synchronous
+// MatVec wall time per tensor and is populated only when
+// LOCALAI_QWEN_PROJECTIONS=1; the normal inference path pays no timer cost.
+type Qwen35ProjectionStat struct {
+	Calls   int64   `json:"calls"`
+	TotalMS float64 `json:"total_ms"`
+}
+
+// qwen35SequenceScratch is owned by one prefill invocation. It lets successive
+// hybrid layers reuse large token-batch buffers without retaining another
+// prompt-sized allocation per layer or sharing mutable scratch across requests.
+type qwen35SequenceScratch struct {
+	mixed, core, attention []float32
+	normRows               [][]float32
+	batchInput             []float32
+	batchInputRows         [][]float32
+	batchOutput            [4][]float32
+	batchNativeOutput      [4][]float32
+	batchRows              [4][][]float32
+	attentionOutput        []float32
+	scores                 []float64
+	q, k                   []float32
+	beta, decay            []float32
+	predicted, delta       []float32
+	fullQ, fullGate, fullK []float32
+}
+
+func qwen35ScratchRow(storage []float32, token, width int) []float32 {
+	start := token * width
+	return storage[start : start+width]
 }
 
 func NewQwen35(g *gguf.File, maxSeq int) (*Qwen35, error) {
@@ -48,8 +114,22 @@ func NewQwen35(g *gguf.File, maxSeq int) (*Qwen35, error) {
 		}
 	}
 	meta := func(k string, d float64) float64 { return number(m[prefix+k], d) }
-	d := &Qwen35{GGUF: g, MaxSeq: maxSeq, weights: map[string][]float32{}, full: map[int]bool{}, kCache: map[int][]float32{}, vCache: map[int][]float32{}, convState: map[int][]float32{}, recurrent: map[int][]float32{}}
-	d.Layers = int(meta("block_count", 0))
+	d := &Qwen35{GGUF: g, MaxSeq: maxSeq, weights: map[string][]float32{}, matScratch: map[string][]float32{}, biasNames: map[string]string{}, full: map[int]bool{}, kCache: map[int][]float32{}, vCache: map[int][]float32{}, convState: map[int][]float32{}, recurrent: map[int][]float32{}, profileProjections: os.Getenv("LOCALAI_QWEN_PROJECTIONS") == "1", projectionStats: map[string]Qwen35ProjectionStat{}, ssmNative: os.Getenv("LOCALAI_QWEN38_SSM_NATIVE") == "1"}
+	if d.ssmNative {
+		if err := ssmnative.Status(); err != nil {
+			return nil, fmt.Errorf("LOCALAI_QWEN38_SSM_NATIVE=1 but isolated native SSM candidate is unavailable: %w", err)
+		}
+	}
+	// Qwen3.8 exports its optional MTP/next-token-prediction transformer
+	// blocks in block_count, after the ordinary autoregressive decoder stack.
+	// They live under blk.N just like decoder layers, but must not participate
+	// in normal token-by-token inference. Older Qwen3.5 files omit this field.
+	totalLayers := int(meta("block_count", 0))
+	nextnLayers := int(meta("nextn_predict_layers", 0))
+	if nextnLayers < 0 || nextnLayers >= totalLayers {
+		return nil, fmt.Errorf("Qwen3.5 invalid nextn_predict_layers=%d for block_count=%d", nextnLayers, totalLayers)
+	}
+	d.Layers = totalLayers - nextnLayers
 	d.Dim = int(meta("embedding_length", 0))
 	d.FFN = int(meta("feed_forward_length", 0))
 	d.Heads = int(meta("attention.head_count", 0))
@@ -73,6 +153,25 @@ func NewQwen35(g *gguf.File, maxSeq int) (*Qwen35, error) {
 	if d.RopeDim <= 0 || d.RopeDim > d.HeadDim {
 		return nil, errors.New("Qwen3.5 invalid rotary dimension")
 	}
+	d.layerPrefixes = make([]string, d.Layers)
+	for layer := range d.layerPrefixes {
+		d.layerPrefixes[layer] = fmt.Sprintf("blk.%d.", layer)
+	}
+	for name := range g.Tensors {
+		if strings.HasSuffix(name, "weight") {
+			bias := strings.TrimSuffix(name, "weight") + "bias"
+			if _, ok := g.Tensors[bias]; ok {
+				d.biasNames[name] = bias
+			}
+		}
+	}
+	if half := d.RopeDim / 2; half > 0 {
+		inverse := make([]float64, half)
+		for i := range inverse {
+			inverse[i] = math.Pow(d.RopeBase, -float64(i)/float64(half))
+		}
+		d.ropeCoefficients = newRopeTable(d.MaxSeq, inverse, 1)
+	}
 	interval := int(meta("full_attention_interval", 0))
 	if interval <= 0 {
 		return nil, errors.New("Qwen3.5 missing full_attention_interval")
@@ -80,8 +179,36 @@ func NewQwen35(g *gguf.File, maxSeq int) (*Qwen35, error) {
 	if _, ok := m["tokenizer.ggml.tokens"].([]any); !ok {
 		return nil, errors.New("Qwen3.5 missing tokenizer vocabulary")
 	}
+	// The MTP input projection/norm tensors are attached to the first MTP
+	// block. Additional MTP decoder blocks (when depth > 1) contain only the
+	// ordinary transformer tensors and are still outside the base decoder.
+	if nextnLayers > 0 {
+		p := fmt.Sprintf("blk.%d.nextn.", d.Layers)
+		for _, spec := range []struct {
+			name  string
+			shape []uint64
+		}{
+			{"eh_proj.weight", []uint64{uint64(d.Dim), uint64(2 * d.Dim)}},
+			{"enorm.weight", []uint64{uint64(d.Dim)}},
+			{"hnorm.weight", []uint64{uint64(d.Dim)}},
+			{"shared_head_norm.weight", []uint64{uint64(d.Dim)}},
+		} {
+			t, ok := g.Tensors[p+spec.name]
+			if !ok {
+				return nil, fmt.Errorf("Qwen3.5 nextn block %d missing %s", d.Layers, spec.name)
+			}
+			if len(t.Shape) != len(spec.shape) {
+				return nil, fmt.Errorf("Qwen3.5 nextn %s rank mismatch: got %v want %v", spec.name, t.Shape, spec.shape)
+			}
+			for i := range spec.shape {
+				if t.Shape[i] != spec.shape[i] {
+					return nil, fmt.Errorf("Qwen3.5 nextn %s shape mismatch: got %v want %v", spec.name, t.Shape, spec.shape)
+				}
+			}
+		}
+	}
 	for layer := 0; layer < d.Layers; layer++ {
-		p := fmt.Sprintf("blk.%d.", layer)
+		p := d.layerPrefixes[layer]
 		valueWidth := d.ValueHeads * d.ValueDim
 		shape := func(name string, want ...uint64) error {
 			t, ok := g.Tensors[p+name]
@@ -189,6 +316,34 @@ func NewQwen35(g *gguf.File, maxSeq int) (*Qwen35, error) {
 			return nil, fmt.Errorf("missing %s", name)
 		}
 	}
+	d.attnScores = make([]float64, maxSeq)
+	d.attnOutput = make([]float32, d.Dim)
+	keyWidth, valueWidth := d.KeyHeads*d.KeyDim, d.ValueHeads*d.ValueDim
+	d.ssmMixed = make([]float32, 2*keyWidth+valueWidth)
+	d.ssmQ = make([]float32, valueWidth)
+	d.ssmK = make([]float32, valueWidth)
+	d.ssmBeta = make([]float32, d.ValueHeads)
+	d.ssmDecay = make([]float32, d.ValueHeads)
+	d.ssmCore = make([]float32, valueWidth)
+	d.ssmPredicted = make([]float32, d.ValueDim)
+	d.ssmDelta = make([]float32, d.ValueDim)
+	d.ssmWorkers = min(qwen35SSMWorkerLimit(), d.ValueHeads)
+	if d.ssmNative {
+		d.ssmFactorScratch = make([]float32, d.ValueHeads)
+	}
+	if d.ssmWorkers > 1 {
+		d.ssmPool = qwen35SSMHeadPoolInstance()
+		d.ssmWorkers = min(d.ssmWorkers, d.ssmPool.workers)
+		d.ssmHeadScratch = make([]float32, d.ssmWorkers*2*d.ValueDim)
+	}
+	d.attnWorkers = qwen35AttentionWorkerLimit(d.ssmWorkers)
+	if d.attnWorkers > 1 {
+		d.attnScoreScratch = make([]float64, d.attnWorkers*maxSeq)
+	}
+	d.fullQ = make([]float32, d.Dim)
+	d.fullGate = make([]float32, d.Dim)
+	d.fullK = make([]float32, d.KVHeads*d.HeadDim)
+	d.normScratch = make([]float32, d.Dim)
 	return d, nil
 }
 
@@ -233,20 +388,124 @@ func (d *Qwen35) row(name string, row int) ([]float32, error) {
 		return nil, fmt.Errorf("%s: embedding row is not quantization-block aligned", name)
 	}
 	rowBytes := cols / block * bpb
-	raw := make([]byte, int(rowBytes))
-	if err := d.GGUF.ReadAt(name, uint64(row)*rowBytes, raw); err != nil {
-		return nil, err
+	if !d.embeddingDataTried {
+		raw, err := d.GGUF.TensorData(name)
+		if err != nil {
+			return nil, err
+		}
+		d.embeddingRaw = raw
+		d.embeddingDataTried = true
+	}
+	start := uint64(row) * rowBytes
+	if start > t.Bytes || rowBytes > t.Bytes-start {
+		return nil, fmt.Errorf("%s: embedding row byte range is invalid", name)
+	}
+	var raw []byte
+	if len(d.embeddingRaw) > 0 {
+		if start > uint64(len(d.embeddingRaw)) || rowBytes > uint64(len(d.embeddingRaw))-start {
+			return nil, fmt.Errorf("%s: mapped embedding row is out of range", name)
+		}
+		raw = d.embeddingRaw[int(start):int(start+rowBytes)]
+	} else {
+		raw = make([]byte, int(rowBytes))
+		if err := d.GGUF.ReadAt(name, start, raw); err != nil {
+			return nil, err
+		}
 	}
 	return gguf.Dequantize(raw, t.Type, int(cols))
 }
 
+// rowInto is the decode-only embedding path. A single forward consumes and
+// mutates this row synchronously, so its storage can be reused on the next
+// token. Prefill keeps using row(), because all prompt embeddings coexist.
+func (d *Qwen35) rowInto(name string, row int) ([]float32, error) {
+	t, ok := d.GGUF.Tensors[name]
+	if !ok || len(t.Shape) != 2 || row < 0 || uint64(row) >= t.Shape[0] {
+		return nil, fmt.Errorf("%s: invalid embedding row %d", name, row)
+	}
+	block, bpb, err := gguf.BlockLayout(t.Type)
+	if err != nil {
+		return nil, err
+	}
+	cols := t.Shape[1]
+	if cols%block != 0 || cols > uint64(math.MaxInt) {
+		return nil, fmt.Errorf("%s: embedding row is not quantization-block aligned", name)
+	}
+	rowBytes := cols / block * bpb
+	if !d.embeddingDataTried {
+		raw, err := d.GGUF.TensorData(name)
+		if err != nil {
+			return nil, err
+		}
+		d.embeddingRaw = raw
+		d.embeddingDataTried = true
+	}
+	start := uint64(row) * rowBytes
+	if start > t.Bytes || rowBytes > t.Bytes-start || rowBytes > uint64(math.MaxInt) {
+		return nil, fmt.Errorf("%s: embedding row byte range is invalid", name)
+	}
+	var raw []byte
+	if len(d.embeddingRaw) > 0 {
+		if start > uint64(len(d.embeddingRaw)) || rowBytes > uint64(len(d.embeddingRaw))-start {
+			return nil, fmt.Errorf("%s: mapped embedding row is out of range", name)
+		}
+		raw = d.embeddingRaw[int(start):int(start+rowBytes)]
+	} else {
+		if cap(d.embeddingPacked) < int(rowBytes) {
+			d.embeddingPacked = make([]byte, int(rowBytes))
+		}
+		raw = d.embeddingPacked[:int(rowBytes)]
+		if err := d.GGUF.ReadAt(name, start, raw); err != nil {
+			return nil, err
+		}
+	}
+	if cap(d.embeddingScratch) < int(cols) {
+		d.embeddingScratch = make([]float32, int(cols))
+	}
+	dst := d.embeddingScratch[:int(cols)]
+	if err := gguf.DequantizeInto(raw, t.Type, dst); err != nil {
+		return nil, err
+	}
+	return dst, nil
+}
+
 func (d *Qwen35) mat(name string, x []float32) ([]float32, error) {
-	y, e := d.GGUF.MatVec(name, x, 0)
+	if d.projectionObserver != nil {
+		d.projectionObserver(name, x)
+	}
+	t, ok := d.GGUF.Tensors[name]
+	if !ok || len(t.Shape) != 2 || t.Shape[0] > uint64(math.MaxInt) {
+		return nil, fmt.Errorf("%s: invalid projection tensor", name)
+	}
+	y := d.matScratch[name]
+	if len(y) != int(t.Shape[0]) {
+		y = make([]float32, int(t.Shape[0]))
+		d.matScratch[name] = y
+	}
+	var e error
+	overridden := false
+	if d.projectionOverride != nil {
+		overridden, e = d.projectionOverride(name, x, y)
+		if e != nil {
+			return nil, e
+		}
+	}
+	if overridden {
+		// Experimental decode-only override; matBatch/prefill intentionally bypasses it.
+	} else if d.profileProjections {
+		started := time.Now()
+		e = d.GGUF.MatVecInto(name, x, 0, y)
+		stat := d.projectionStats[name]
+		stat.Calls++
+		stat.TotalMS += float64(time.Since(started).Nanoseconds()) / 1e6
+		d.projectionStats[name] = stat
+	} else {
+		e = d.GGUF.MatVecInto(name, x, 0, y)
+	}
 	if e != nil {
 		return nil, e
 	}
-	bias := strings.TrimSuffix(name, "weight") + "bias"
-	if _, ok := d.GGUF.Tensors[bias]; ok {
+	if bias := d.biasNames[name]; bias != "" {
 		b, e := d.weight(bias)
 		if e != nil {
 			return nil, e
@@ -261,21 +520,177 @@ func (d *Qwen35) mat(name string, x []float32) ([]float32, error) {
 	return y, nil
 }
 
-// matBatch applies one GGUF matrix to a prompt batch. Short batches deliberately
-// stay on MatVec: measurements on the target CPU show native GEMM overhead wins
-// only once enough prompt positions share the packed weight read.
-func (d *Qwen35) matBatch(name string, xs [][]float32) ([][]float32, error) {
+// matAlloc preserves the public Forward result lifetime for logits. Internal
+// projections use mat and model-owned buffers because their results are consumed
+// before the next token is evaluated.
+func (d *Qwen35) matAlloc(name string, x []float32) ([]float32, error) {
+	y, e := d.GGUF.MatVec(name, x, 0)
+	if e != nil {
+		return nil, e
+	}
+	if bias := d.biasNames[name]; bias != "" {
+		b, e := d.weight(bias)
+		if e != nil {
+			return nil, e
+		}
+		if len(b) != len(y) {
+			return nil, fmt.Errorf("%s bias mismatch", bias)
+		}
+		for i := range y {
+			y[i] += b[i]
+		}
+	}
+	return y, nil
+}
+
+// matBatch applies one GGUF matrix to a prompt batch. It snapshots input rows
+// before reusing output slots because FFN down overwrites the gate slot.
+func (d *Qwen35) matBatch(name string, xs [][]float32, scratch *qwen35SequenceScratch, slot int) ([][]float32, error) {
 	if len(xs) == 0 {
 		return nil, errors.New("empty Qwen3.5 projection batch")
 	}
 	var out [][]float32
 	var err error
 	if len(xs) >= 4 {
-		out, err = d.GGUF.MatMul(name, xs, 0)
+		if scratch == nil || slot < 0 || slot >= len(scratch.batchOutput) {
+			return nil, errors.New("invalid Qwen3.5 batched projection scratch slot")
+		}
+		t, ok := d.GGUF.Tensors[name]
+		if !ok || len(t.Shape) != 2 || t.Shape[0] > uint64(int(^uint(0)>>1)) || t.Shape[1] > uint64(int(^uint(0)>>1)) {
+			return nil, fmt.Errorf("%s: invalid batched projection shape", name)
+		}
+		rows, cols := int(t.Shape[0]), int(t.Shape[1])
+		maxInt := int(^uint(0) >> 1)
+		if rows < 1 || cols < 1 || len(xs) > maxInt/rows || len(xs) > maxInt/cols {
+			return nil, fmt.Errorf("%s: batched projection size overflows int", name)
+		}
+		inputCount := len(xs) * cols
+		if cap(scratch.batchInput) < inputCount {
+			scratch.batchInput = make([]float32, inputCount)
+		} else {
+			scratch.batchInput = scratch.batchInput[:inputCount]
+		}
+		// Snapshot all inputs before reusing this slot's output storage. The
+		// FFN down projection reuses the gate slot, so xs may alias that storage.
+		for token := range xs {
+			if len(xs[token]) != cols {
+				return nil, fmt.Errorf("%s: vector %d has width %d, expected %d", name, token, len(xs[token]), cols)
+			}
+			copy(scratch.batchInput[token*cols:], xs[token])
+		}
+		inputRows := scratch.batchInputRows
+		if cap(inputRows) < len(xs) {
+			inputRows = make([][]float32, len(xs))
+		} else {
+			inputRows = inputRows[:len(xs)]
+		}
+		for token := range inputRows {
+			inputRows[token] = scratch.batchInput[token*cols : (token+1)*cols : (token+1)*cols]
+		}
+		scratch.batchInputRows = inputRows
+		outputCount := len(xs) * rows
+		if cap(scratch.batchOutput[slot]) < outputCount {
+			scratch.batchOutput[slot] = make([]float32, outputCount)
+		} else {
+			scratch.batchOutput[slot] = scratch.batchOutput[slot][:outputCount]
+		}
+		out = scratch.batchRows[slot]
+		if cap(out) < len(xs) {
+			out = make([][]float32, len(xs))
+		} else {
+			out = out[:len(xs)]
+		}
+		for token := range out {
+			start := token * rows
+			out[token] = scratch.batchOutput[slot][start : start+rows : start+rows]
+		}
+		// The isolated ABI v8 candidate is opt-in and currently restricted to
+		// the very large vocabulary projection. Its Q6_K/Q8_0 K=2 kernels have
+		// bitwise parity with v7 MatVecMany; all other matrices retain v7.
+		_, hasQwen38MTP := d.GGUF.Tensors["blk.32.nextn.eh_proj.weight"]
+		if name == "output.weight" && hasQwen38MTP && os.Getenv("LOCALAI_QWEN38_V8_MATMUL_MANY") == "1" && (t.Type == 8 || t.Type == 14) {
+			if err := lowbitnative.Status(); err != nil {
+				return nil, fmt.Errorf("Qwen3.8 ABI v8 MatMulMany was explicitly enabled but is unavailable: %w", err)
+			}
+			raw, rawErr := d.GGUF.TensorData(name)
+			if rawErr != nil {
+				return nil, rawErr
+			}
+			nativeCount := len(xs) * rows
+			if cap(scratch.batchNativeOutput[slot]) < nativeCount {
+				scratch.batchNativeOutput[slot] = make([]float32, nativeCount)
+			} else {
+				scratch.batchNativeOutput[slot] = scratch.batchNativeOutput[slot][:nativeCount]
+			}
+			workers := gguf.NativeBatchWorkers(uint64(rows), t.Type, 0)
+			// K=2 is the measured winner for Q8_0 and short Q6_K verify
+			// batches. For larger Q6_K batches, full-K decodes each row once
+			// and avoids repeating the unpack for every two-token tile.
+			useK2 := t.Type == 8 || len(xs) <= 4
+			if used, nativeErr := lowbitnative.MatMulManyInto(raw, scratch.batchInput, rows, cols, len(xs), t.Type, workers, useK2,
+				scratch.batchNativeOutput[slot], scratch.batchOutput[slot]); nativeErr != nil {
+				return nil, nativeErr
+			} else if used {
+				scratch.batchRows[slot] = out
+				return out, nil
+			}
+		}
+		// v7 batches independent MatVec calls behind one native pool dispatch.
+		// It deliberately applies the original MatVec activation quantizer to
+		// every prompt row; the GEMM kernel has different numerical semantics.
+		if nativequant.NativeDLLVersion() == "v7" {
+			raw, rawErr := d.GGUF.TensorData(name)
+			if rawErr != nil {
+				return nil, rawErr
+			}
+			if len(raw) > 0 {
+				nativeCount := len(xs) * rows
+				if cap(scratch.batchNativeOutput[slot]) < nativeCount {
+					scratch.batchNativeOutput[slot] = make([]float32, nativeCount)
+				} else {
+					scratch.batchNativeOutput[slot] = scratch.batchNativeOutput[slot][:nativeCount]
+				}
+				workers := gguf.NativeBatchWorkers(uint64(rows), t.Type, 0)
+				if used, nativeErr := nativequant.MatVecManyInto(raw, scratch.batchInput, rows, cols, len(xs), t.Type, workers,
+					scratch.batchNativeOutput[slot], scratch.batchOutput[slot]); nativeErr != nil {
+					return nil, nativeErr
+				} else if used {
+					scratch.batchRows[slot] = out
+					return out, nil
+				}
+			}
+		}
+		// Native MatVec kernels use quantized activation transforms (Q4_0,
+		// Q4_K, Q5_K and Q6_K). The native GEMM kernels instead decode weights
+		// and multiply the original float activations. Those are not numerically
+		// equivalent: the drift compounds through Qwen's 40+ hybrid layers and
+		// changes prefill logits. Keep prefill on the exact same native MatVec
+		// path as tokenwise decode until GEMM implements the same activation
+		// quantization contract. The mapped weights remain cache-hot across rows.
+		if nativequant.NativeDLLVersion() != "unavailable" {
+			for token := range xs {
+				input := scratch.batchInput[token*cols : (token+1)*cols]
+				if err := d.GGUF.MatVecInto(name, input, 0, out[token]); err != nil {
+					return nil, err
+				}
+			}
+			scratch.batchRows[slot] = out
+			return out, nil
+		}
+		if err = d.GGUF.MatMulInto(name, inputRows, 0, scratch.batchInput, nil, scratch.batchOutput[slot]); err != nil {
+			return nil, err
+		}
+		for token := range out {
+			start := token * rows
+			out[token] = scratch.batchOutput[slot][start : start+rows : start+rows]
+		}
+		scratch.batchRows[slot] = out
 	} else {
 		out = make([][]float32, len(xs))
 		for i := range xs {
-			out[i], err = d.mat(name, xs[i])
+			// A batch must own one output row per token; the single-token mat
+			// path intentionally reuses its model-owned destination.
+			out[i], err = d.matAlloc(name, xs[i])
 			if err != nil {
 				return nil, err
 			}
@@ -284,8 +699,7 @@ func (d *Qwen35) matBatch(name string, xs [][]float32) ([][]float32, error) {
 	if err != nil {
 		return nil, err
 	}
-	bias := strings.TrimSuffix(name, "weight") + "bias"
-	if _, ok := d.GGUF.Tensors[bias]; ok {
+	if bias := d.biasNames[name]; bias != "" {
 		b, e := d.weight(bias)
 		if e != nil {
 			return nil, e
@@ -302,33 +716,36 @@ func (d *Qwen35) matBatch(name string, xs [][]float32) ([][]float32, error) {
 	return out, nil
 }
 
-func (d *Qwen35) normBatch(xs [][]float32, w []float32) ([][]float32, error) {
-	out := make([][]float32, len(xs))
-	for i := range xs {
-		v, err := d.norm(xs[i], w)
-		if err != nil {
-			return nil, err
-		}
-		out[i] = v
+func (d *Qwen35) normBatchInto(xs [][]float32, w []float32, dst [][]float32) error {
+	if len(xs) == 0 || len(xs) != len(dst) {
+		return errors.New("Qwen3.5 batched RMSNorm shape mismatch")
 	}
-	return out, nil
+	for i := range xs {
+		if err := d.normInto(xs[i], w, dst[i]); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
-func (d *Qwen35) linearAttentionSequence(xs [][]float32, layer int) ([][]float32, error) {
-	p := fmt.Sprintf("blk.%d.", layer)
-	qkvAll, err := d.matBatch(p+"attn_qkv.weight", xs)
+func (d *Qwen35) linearAttentionSequence(xs [][]float32, layer int, ctx context.Context, scratch *qwen35SequenceScratch) ([][]float32, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	p := d.layerPrefixes[layer]
+	qkvAll, err := d.matBatch(p+"attn_qkv.weight", xs, scratch, 0)
 	if err != nil {
 		return nil, err
 	}
-	zAll, err := d.matBatch(p+"attn_gate.weight", xs)
+	zAll, err := d.matBatch(p+"attn_gate.weight", xs, scratch, 1)
 	if err != nil {
 		return nil, err
 	}
-	betaAll, err := d.matBatch(p+"ssm_beta.weight", xs)
+	betaAll, err := d.matBatch(p+"ssm_beta.weight", xs, scratch, 2)
 	if err != nil {
 		return nil, err
 	}
-	alphaAll, err := d.matBatch(p+"ssm_alpha.weight", xs)
+	alphaAll, err := d.matBatch(p+"ssm_alpha.weight", xs, scratch, 3)
 	if err != nil {
 		return nil, err
 	}
@@ -342,19 +759,23 @@ func (d *Qwen35) linearAttentionSequence(xs [][]float32, layer int) ([][]float32
 		return nil, fmt.Errorf("%sssm_conv1d shape mismatch", p)
 	}
 	state := d.convState[layer]
-	mixed := make([][]float32, len(xs))
 	for token := range xs {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		default:
+		}
 		if len(qkvAll[token]) != convWidth || len(zAll[token]) != valueWidth || len(betaAll[token]) != d.ValueHeads || len(alphaAll[token]) != d.ValueHeads {
 			return nil, fmt.Errorf("%sprojection widths do not match Gated DeltaNet metadata", p)
 		}
-		mixed[token] = make([]float32, convWidth)
+		mixed := qwen35ScratchRow(scratch.mixed, token, convWidth)
 		for c := 0; c < convWidth; c++ {
 			var sum float32
 			for k := 0; k < d.ConvKernel-1; k++ {
 				sum += state[k*convWidth+c] * convW[c*d.ConvKernel+k]
 			}
 			sum += qkvAll[token][c] * convW[c*d.ConvKernel+d.ConvKernel-1]
-			mixed[token][c] = silu32(sum)
+			mixed[c] = silu32(sum)
 		}
 		copy(state, state[convWidth:])
 		copy(state[(d.ConvKernel-2)*convWidth:], qkvAll[token])
@@ -382,10 +803,20 @@ func (d *Qwen35) linearAttentionSequence(xs [][]float32, layer int) ([][]float32
 		reordered = b
 	}
 	recurrent := d.recurrent[layer]
+	coreStorage := scratch.core
 	coreAll := make([][]float32, len(xs))
+	qv, kv := scratch.q, scratch.k
+	beta, decay := scratch.beta, scratch.decay
+	predicted, delta := scratch.predicted, scratch.delta
 	for token := range xs {
-		q, k, v := mixed[token][:keyWidth], mixed[token][keyWidth:2*keyWidth], mixed[token][2*keyWidth:]
-		qv, kv := make([]float32, valueWidth), make([]float32, valueWidth)
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		default:
+		}
+		mixed := qwen35ScratchRow(scratch.mixed, token, convWidth)
+		q, k, v := mixed[:keyWidth], mixed[keyWidth:2*keyWidth], mixed[2*keyWidth:]
+		// Every element is overwritten for each token before it is consumed.
 		for h := 0; h < d.ValueHeads; h++ {
 			kh := h % d.KeyHeads
 			if !reordered {
@@ -409,68 +840,84 @@ func (d *Qwen35) linearAttentionSequence(xs [][]float32, layer int) ([][]float32
 				kv[h*d.KeyDim+j] = kb[j] / knorm
 			}
 		}
-		beta, decay := make([]float32, d.ValueHeads), make([]float32, d.ValueHeads)
 		for h := 0; h < d.ValueHeads; h++ {
 			beta[h] = 1 / (1 + float32(math.Exp(float64(-betaAll[token][h]))))
 			decay[h] = a[h] * softplus32(alphaAll[token][h]+dt[h])
 		}
-		core := make([]float32, valueWidth)
-		for h := 0; h < d.ValueHeads; h++ {
-			base := h * d.KeyDim * d.ValueDim
-			factor := float32(math.Exp(float64(decay[h])))
-			for i := 0; i < d.KeyDim; i++ {
-				off := base + i*d.ValueDim
-				for j := 0; j < d.ValueDim; j++ {
-					recurrent[off+j] *= factor
+		core := coreStorage[token*valueWidth : (token+1)*valueWidth]
+		clear(core)
+		if d.ssmNative {
+			for h := 0; h < d.ValueHeads; h++ {
+				d.ssmFactorScratch[h] = float32(math.Exp(float64(decay[h])))
+			}
+			if err := ssmnative.UpdateRange(recurrent, qv, kv, v, beta, d.ssmFactorScratch, core,
+				predicted, delta, d.ValueHeads, 0, d.ValueHeads, d.KeyDim, d.ValueDim); err != nil {
+				return nil, fmt.Errorf("native SSM prefill layer %d token %d: %w", layer, token, err)
+			}
+		} else {
+			for h := 0; h < d.ValueHeads; h++ {
+				base := h * d.KeyDim * d.ValueDim
+				factor := float32(math.Exp(float64(decay[h])))
+				for i := 0; i < d.KeyDim; i++ {
+					off := base + i*d.ValueDim
+					for j := 0; j < d.ValueDim; j++ {
+						recurrent[off+j] *= factor
+					}
 				}
-			}
-			predicted := make([]float32, d.ValueDim)
-			for i := 0; i < d.KeyDim; i++ {
-				off := base + i*d.ValueDim
-				kval := kv[h*d.KeyDim+i]
-				for j := 0; j < d.ValueDim; j++ {
-					predicted[j] += recurrent[off+j] * kval
+				clear(predicted)
+				for i := 0; i < d.KeyDim; i++ {
+					off := base + i*d.ValueDim
+					kval := kv[h*d.KeyDim+i]
+					for j := 0; j < d.ValueDim; j++ {
+						predicted[j] += recurrent[off+j] * kval
+					}
 				}
-			}
-			delta := make([]float32, d.ValueDim)
-			for j := 0; j < d.ValueDim; j++ {
-				delta[j] = (v[h*d.ValueDim+j] - predicted[j]) * beta[h]
-			}
-			for i := 0; i < d.KeyDim; i++ {
-				off := base + i*d.ValueDim
-				kval, qval := kv[h*d.KeyDim+i], qv[h*d.KeyDim+i]
 				for j := 0; j < d.ValueDim; j++ {
-					recurrent[off+j] += kval * delta[j]
-					core[h*d.ValueDim+j] += recurrent[off+j] * qval
+					delta[j] = (v[h*d.ValueDim+j] - predicted[j]) * beta[h]
+				}
+				for i := 0; i < d.KeyDim; i++ {
+					off := base + i*d.ValueDim
+					kval, qval := kv[h*d.KeyDim+i], qv[h*d.KeyDim+i]
+					for j := 0; j < d.ValueDim; j++ {
+						recurrent[off+j] += kval * delta[j]
+						core[h*d.ValueDim+j] += recurrent[off+j] * qval
+					}
 				}
 			}
 		}
 		for h := 0; h < d.ValueHeads; h++ {
 			start := h * d.ValueDim
-			segment, e := d.norm(core[start:start+d.ValueDim], normW)
-			if e != nil {
+			segment := core[start : start+d.ValueDim]
+			if e := d.normInPlace(segment, normW); e != nil {
 				return nil, e
 			}
 			for j := 0; j < d.ValueDim; j++ {
-				core[start+j] = segment[j] * silu32(zAll[token][start+j])
+				segment[j] *= silu32(zAll[token][start+j])
 			}
 		}
-		coreAll[token] = core
+		coreAll[token] = coreStorage[token*valueWidth : (token+1)*valueWidth]
 	}
-	return d.matBatch(p+"ssm_out.weight", coreAll)
+	return d.matBatch(p+"ssm_out.weight", coreAll, scratch, 0)
 }
 
-func (d *Qwen35) fullAttentionSequence(xs [][]float32, layer int) ([][]float32, error) {
-	p := fmt.Sprintf("blk.%d.", layer)
-	qgAll, err := d.matBatch(p+"attn_q.weight", xs)
+func (d *Qwen35) fullAttentionSequence(xs [][]float32, layer int, ctx context.Context, scratch *qwen35SequenceScratch) ([][]float32, error) {
+	return d.fullAttentionSequenceAt(xs, layer, ctx, scratch, 0)
+}
+
+func (d *Qwen35) fullAttentionSequenceAt(xs [][]float32, layer int, ctx context.Context, scratch *qwen35SequenceScratch, positionOffset int) ([][]float32, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	p := d.layerPrefixes[layer]
+	qgAll, err := d.matBatch(p+"attn_q.weight", xs, scratch, 0)
 	if err != nil {
 		return nil, err
 	}
-	kAll, err := d.matBatch(p+"attn_k.weight", xs)
+	kAll, err := d.matBatch(p+"attn_k.weight", xs, scratch, 1)
 	if err != nil {
 		return nil, err
 	}
-	vAll, err := d.matBatch(p+"attn_v.weight", xs)
+	vAll, err := d.matBatch(p+"attn_v.weight", xs, scratch, 2)
 	if err != nil {
 		return nil, err
 	}
@@ -482,39 +929,46 @@ func (d *Qwen35) fullAttentionSequence(xs [][]float32, layer int) ([][]float32, 
 	if err != nil {
 		return nil, err
 	}
+	attStorage := scratch.attention
 	attAll := make([][]float32, len(xs))
 	width, group := d.KVHeads*d.HeadDim, d.Heads/d.KVHeads
 	for token := range xs {
-		q, gate := make([]float32, d.Dim), make([]float32, d.Dim)
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		default:
+		}
+		position := positionOffset + token
+		q, gate := scratch.fullQ, scratch.fullGate
 		for h := 0; h < d.Heads; h++ {
 			base := h * d.HeadDim * 2
-			n, e := d.norm(qgAll[token][base:base+d.HeadDim], qNorm)
-			if e != nil {
+			qseg := q[h*d.HeadDim : (h+1)*d.HeadDim]
+			copy(qseg, qgAll[token][base:base+d.HeadDim])
+			if e := d.normInPlace(qseg, qNorm); e != nil {
 				return nil, e
 			}
-			copy(q[h*d.HeadDim:], n)
 			copy(gate[h*d.HeadDim:], qgAll[token][base+d.HeadDim:base+2*d.HeadDim])
-			d.rope(q[h*d.HeadDim:(h+1)*d.HeadDim], token)
+			d.rope(qseg, position)
 		}
-		k := append([]float32(nil), kAll[token]...)
+		k := scratch.fullK
+		copy(k, kAll[token])
 		for h := 0; h < d.KVHeads; h++ {
 			seg := k[h*d.HeadDim : (h+1)*d.HeadDim]
-			n, e := d.norm(seg, kNorm)
-			if e != nil {
+			if e := d.normInPlace(seg, kNorm); e != nil {
 				return nil, e
 			}
-			copy(seg, n)
-			d.rope(seg, token)
+			d.rope(seg, position)
 		}
-		copy(d.kCache[layer][token*width:(token+1)*width], k)
-		copy(d.vCache[layer][token*width:(token+1)*width], vAll[token])
-		att := make([]float32, d.Dim)
+		copy(d.kCache[layer][position*width:(position+1)*width], k)
+		copy(d.vCache[layer][position*width:(position+1)*width], vAll[token])
+		att := scratch.attentionOutput
+		clear(att)
 		for h := 0; h < d.Heads; h++ {
 			kvh := h / group
 			qh := q[h*d.HeadDim : (h+1)*d.HeadDim]
-			scores := make([]float64, token+1)
+			scores := scratch.scores[:position+1]
 			mx := math.Inf(-1)
-			for pos := 0; pos <= token; pos++ {
+			for pos := 0; pos <= position; pos++ {
 				base := pos*width + kvh*d.HeadDim
 				var dot float64
 				for j := 0; j < d.HeadDim; j++ {
@@ -530,7 +984,7 @@ func (d *Qwen35) fullAttentionSequence(xs [][]float32, layer int) ([][]float32, 
 				scores[i] = math.Exp(scores[i] - mx)
 				total += scores[i]
 			}
-			for pos := 0; pos <= token; pos++ {
+			for pos := 0; pos <= position; pos++ {
 				prob := float32(scores[pos] / total)
 				base := pos*width + kvh*d.HeadDim
 				for j := 0; j < d.HeadDim; j++ {
@@ -541,9 +995,11 @@ func (d *Qwen35) fullAttentionSequence(xs [][]float32, layer int) ([][]float32, 
 		for i := range att {
 			att[i] *= 1 / (1 + float32(math.Exp(float64(-gate[i]))))
 		}
-		attAll[token] = att
+		row := attStorage[token*d.Dim : (token+1)*d.Dim]
+		copy(row, att)
+		attAll[token] = row
 	}
-	return d.matBatch(p+"attn_output.weight", attAll)
+	return d.matBatch(p+"attn_output.weight", attAll, scratch, 0)
 }
 
 // ForwardSequence performs causal Qwen3.5 prefill. Dense projections use the
@@ -554,11 +1010,30 @@ func (d *Qwen35) ForwardSequence(tokens []int) ([]float32, error) {
 }
 
 func (d *Qwen35) ForwardSequenceContext(tokens []int, ctx context.Context) ([]float32, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if len(tokens) == 0 {
 		return nil, errors.New("Qwen3.5 prefill requires at least one token")
 	}
 	if len(tokens) > d.MaxSeq {
 		tokens = tokens[len(tokens)-d.MaxSeq:]
+	}
+	keyWidth, valueWidth := d.KeyHeads*d.KeyDim, d.ValueHeads*d.ValueDim
+	convWidth := 2*keyWidth + valueWidth
+	normFlat := make([]float32, len(tokens)*d.Dim)
+	normRows := make([][]float32, len(tokens))
+	for i := range normRows {
+		normRows[i] = normFlat[i*d.Dim : (i+1)*d.Dim]
+	}
+	scratch := &qwen35SequenceScratch{
+		mixed: make([]float32, len(tokens)*convWidth), core: make([]float32, len(tokens)*valueWidth),
+		normRows:  normRows,
+		attention: make([]float32, len(tokens)*d.Dim), attentionOutput: make([]float32, d.Dim),
+		scores: make([]float64, len(tokens)), q: make([]float32, valueWidth), k: make([]float32, valueWidth),
+		beta: make([]float32, d.ValueHeads), decay: make([]float32, d.ValueHeads),
+		predicted: make([]float32, d.ValueDim), delta: make([]float32, d.ValueDim),
+		fullQ: make([]float32, d.Dim), fullGate: make([]float32, d.Dim), fullK: make([]float32, d.KVHeads*d.HeadDim),
 	}
 	emb := d.GGUF.Tensors["token_embd.weight"]
 	x := make([][]float32, len(tokens))
@@ -578,44 +1053,41 @@ func (d *Qwen35) ForwardSequenceContext(tokens []int, ctx context.Context) ([]fl
 			return nil, ctx.Err()
 		default:
 		}
-		p := fmt.Sprintf("blk.%d.", layer)
+		p := d.layerPrefixes[layer]
 		aw, e := d.weight(p + "attn_norm.weight")
 		if e != nil {
 			return nil, e
 		}
-		h, e := d.normBatch(x, aw)
-		if e != nil {
+		h := scratch.normRows
+		if e := d.normBatchInto(x, aw, h); e != nil {
 			return nil, e
 		}
 		var branch [][]float32
 		if d.full[layer] {
-			branch, e = d.fullAttentionSequence(h, layer)
+			branch, e = d.fullAttentionSequence(h, layer, ctx, scratch)
 		} else {
-			branch, e = d.linearAttentionSequence(h, layer)
+			branch, e = d.linearAttentionSequence(h, layer, ctx, scratch)
 		}
 		if e != nil {
 			return nil, e
 		}
-		residual := make([][]float32, len(x))
 		for i := range x {
-			residual[i] = make([]float32, d.Dim)
-			for j := range residual[i] {
-				residual[i][j] = x[i][j] + branch[i][j]
+			for j := range x[i] {
+				x[i][j] += branch[i][j]
 			}
 		}
 		fn, e := d.weight(p + "post_attention_norm.weight")
 		if e != nil {
 			return nil, e
 		}
-		h, e = d.normBatch(residual, fn)
+		if e := d.normBatchInto(x, fn, h); e != nil {
+			return nil, e
+		}
+		gate, e := d.matBatch(p+"ffn_gate.weight", h, scratch, 0)
 		if e != nil {
 			return nil, e
 		}
-		gate, e := d.matBatch(p+"ffn_gate.weight", h)
-		if e != nil {
-			return nil, e
-		}
-		up, e := d.matBatch(p+"ffn_up.weight", h)
+		up, e := d.matBatch(p+"ffn_up.weight", h, scratch, 1)
 		if e != nil {
 			return nil, e
 		}
@@ -624,31 +1096,150 @@ func (d *Qwen35) ForwardSequenceContext(tokens []int, ctx context.Context) ([]fl
 				gate[i][j] = silu32(gate[i][j]) * up[i][j]
 			}
 		}
-		down, e := d.matBatch(p+"ffn_down.weight", gate)
+		down, e := d.matBatch(p+"ffn_down.weight", gate, scratch, 0)
 		if e != nil {
 			return nil, e
 		}
-		x = make([][]float32, len(tokens))
 		for i := range x {
-			x[i] = make([]float32, d.Dim)
 			for j := range x[i] {
-				x[i][j] = residual[i][j] + down[i][j]
+				x[i][j] += down[i][j]
 			}
 		}
 	}
-	d.cacheLen = len(tokens)
 	ow, e := d.weight("output_norm.weight")
 	if e != nil {
 		return nil, e
 	}
-	last, e := d.norm(x[len(x)-1], ow)
-	if e != nil {
+	last := scratch.normRows[0]
+	if e := d.normInto(x[len(x)-1], ow, last); e != nil {
 		return nil, e
 	}
 	if _, ok := d.GGUF.Tensors["output.weight"]; ok {
-		return d.mat("output.weight", last)
+		return d.matAlloc("output.weight", last)
 	}
 	return d.GGUF.MatVec("token_embd.weight", last, 0)
+}
+
+// forwardSequenceLogitsAt runs a causal token batch against the model's
+// existing recurrent/KV state, starting at an absolute sequence position, and
+// returns logits for every row. It is intended for experimental speculative
+// verification; unlike ForwardSequenceContext it does not reset or trim the
+// sequence and it mutates the current model state through the entire batch.
+func (d *Qwen35) forwardSequenceLogitsAt(tokens []int, startPos int, ctx context.Context) ([][]float32, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if len(tokens) == 0 {
+		return nil, errors.New("Qwen3.5 continuation batch requires at least one token")
+	}
+	if startPos < 0 || startPos > d.MaxSeq-len(tokens) {
+		return nil, fmt.Errorf("Qwen3.5 continuation range [%d,%d) exceeds context %d", startPos, startPos+len(tokens), d.MaxSeq)
+	}
+	keyWidth, valueWidth := d.KeyHeads*d.KeyDim, d.ValueHeads*d.ValueDim
+	convWidth := 2*keyWidth + valueWidth
+	normFlat := make([]float32, len(tokens)*d.Dim)
+	normRows := make([][]float32, len(tokens))
+	for i := range normRows {
+		normRows[i] = normFlat[i*d.Dim : (i+1)*d.Dim]
+	}
+	scratch := &qwen35SequenceScratch{
+		mixed: make([]float32, len(tokens)*convWidth), core: make([]float32, len(tokens)*valueWidth),
+		normRows: normRows, attention: make([]float32, len(tokens)*d.Dim), attentionOutput: make([]float32, d.Dim),
+		scores: make([]float64, startPos+len(tokens)), q: make([]float32, valueWidth), k: make([]float32, valueWidth),
+		beta: make([]float32, d.ValueHeads), decay: make([]float32, d.ValueHeads),
+		predicted: make([]float32, d.ValueDim), delta: make([]float32, d.ValueDim),
+		fullQ: make([]float32, d.Dim), fullGate: make([]float32, d.Dim), fullK: make([]float32, d.KVHeads*d.HeadDim),
+	}
+	emb := d.GGUF.Tensors["token_embd.weight"]
+	x := make([][]float32, len(tokens))
+	for i, id := range tokens {
+		if id < 0 || uint64(id) >= emb.Shape[0] {
+			return nil, fmt.Errorf("token ID %d outside vocabulary", id)
+		}
+		row, err := d.row("token_embd.weight", id)
+		if err != nil {
+			return nil, err
+		}
+		x[i] = row
+	}
+	for layer := 0; layer < d.Layers; layer++ {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		default:
+		}
+		p := d.layerPrefixes[layer]
+		aw, err := d.weight(p + "attn_norm.weight")
+		if err != nil {
+			return nil, err
+		}
+		if err := d.normBatchInto(x, aw, normRows); err != nil {
+			return nil, err
+		}
+		var branch [][]float32
+		if d.full[layer] {
+			branch, err = d.fullAttentionSequenceAt(normRows, layer, ctx, scratch, startPos)
+		} else {
+			branch, err = d.linearAttentionSequence(normRows, layer, ctx, scratch)
+		}
+		if err != nil {
+			return nil, err
+		}
+		for i := range x {
+			for j := range x[i] {
+				x[i][j] += branch[i][j]
+			}
+		}
+		fn, err := d.weight(p + "post_attention_norm.weight")
+		if err != nil {
+			return nil, err
+		}
+		if err := d.normBatchInto(x, fn, normRows); err != nil {
+			return nil, err
+		}
+		gate, err := d.matBatch(p+"ffn_gate.weight", normRows, scratch, 0)
+		if err != nil {
+			return nil, err
+		}
+		up, err := d.matBatch(p+"ffn_up.weight", normRows, scratch, 1)
+		if err != nil {
+			return nil, err
+		}
+		for i := range gate {
+			for j := range gate[i] {
+				gate[i][j] = silu32(gate[i][j]) * up[i][j]
+			}
+		}
+		down, err := d.matBatch(p+"ffn_down.weight", gate, scratch, 0)
+		if err != nil {
+			return nil, err
+		}
+		for i := range x {
+			for j := range x[i] {
+				x[i][j] += down[i][j]
+			}
+		}
+	}
+	ow, err := d.weight("output_norm.weight")
+	if err != nil {
+		return nil, err
+	}
+	for i := range x {
+		if err := d.normInto(x[i], ow, normRows[i]); err != nil {
+			return nil, err
+		}
+	}
+	if _, ok := d.GGUF.Tensors["output.weight"]; ok {
+		return d.matBatch("output.weight", normRows, scratch, 0)
+	}
+	logits := make([][]float32, len(tokens))
+	for i := range normRows {
+		logits[i], err = d.GGUF.MatVec("token_embd.weight", normRows[i], 0)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return logits, nil
 }
 
 func (d *Qwen35) norm(x, w []float32) ([]float32, error) {
@@ -670,12 +1261,49 @@ func (d *Qwen35) norm(x, w []float32) ([]float32, error) {
 	return out, nil
 }
 
+// normInPlace preserves norm's float32 accumulation and operation order while
+// avoiding a temporary output slice when the caller owns the input buffer.
+func (d *Qwen35) normInPlace(x, w []float32) error {
+	if len(x) == 0 || len(x) != len(w) {
+		return errors.New("Qwen3.5 RMSNorm shape mismatch")
+	}
+	var sum float32
+	for _, v := range x {
+		sum += v * v
+	}
+	mean := sum / float32(len(x))
+	inv := float32(1 / math.Sqrt(float64(mean+float32(d.Epsilon))))
+	for i := range x {
+		x[i] = (x[i] * inv) * w[i]
+	}
+	return nil
+}
+
+func (d *Qwen35) normInto(x, w, dst []float32) error {
+	if len(x) == 0 || len(x) != len(w) || len(dst) != len(x) {
+		return errors.New("Qwen3.5 RMSNorm shape mismatch")
+	}
+	var sum float32
+	for _, v := range x {
+		sum += v * v
+	}
+	mean := sum / float32(len(x))
+	inv := float32(1 / math.Sqrt(float64(mean+float32(d.Epsilon))))
+	for i := range x {
+		dst[i] = (x[i] * inv) * w[i]
+	}
+	return nil
+}
+
 func (d *Qwen35) rope(x []float32, position int) {
 	half := d.RopeDim / 2
 	for i := 0; i < half; i++ {
-		inv := math.Pow(d.RopeBase, -float64(i)/float64(max(half, 1)))
-		a := float64(position) * inv
-		c, s := float32(math.Cos(a)), float32(math.Sin(a))
+		c, s, ok := d.ropeCoefficients.coefficients(position, i)
+		if !ok {
+			inv := math.Pow(d.RopeBase, -float64(i)/float64(max(half, 1)))
+			a := float64(position) * inv
+			c, s = float32(math.Cos(a)), float32(math.Sin(a))
+		}
 		l, r := x[i], x[i+half]
 		x[i] = l*c - r*s
 		x[i+half] = l*s + r*c
@@ -699,7 +1327,7 @@ func softplus32(x float32) float32 {
 }
 
 func (d *Qwen35) linearAttention(x []float32, layer int) ([]float32, error) {
-	p := fmt.Sprintf("blk.%d.", layer)
+	p := d.layerPrefixes[layer]
 	qkv, e := d.mat(p+"attn_qkv.weight", x)
 	if e != nil {
 		return nil, e
@@ -727,7 +1355,7 @@ func (d *Qwen35) linearAttention(x []float32, layer int) ([]float32, error) {
 	}
 	convState := d.convState[layer]
 	convWidth := len(qkv)
-	mixed := make([]float32, convWidth)
+	mixed := d.ssmMixed
 	for c := 0; c < convWidth; c++ {
 		var sum float32
 		for k := 0; k < d.ConvKernel-1; k++ {
@@ -742,8 +1370,7 @@ func (d *Qwen35) linearAttention(x []float32, layer int) ([]float32, error) {
 	k := mixed[keyWidth : 2*keyWidth]
 	v := mixed[2*keyWidth:]
 	// Normalize each key head, then map the shared key heads to value heads.
-	qv := make([]float32, valueWidth)
-	kv := make([]float32, valueWidth)
+	qv, kv := d.ssmQ, d.ssmK
 	reordered := true
 	if b, ok := d.GGUF.Metadata["qwen35.ssm.v_head_reordered"].(bool); ok {
 		reordered = b
@@ -787,8 +1414,7 @@ func (d *Qwen35) linearAttention(x []float32, layer int) ([]float32, error) {
 			return nil, e
 		}
 	}
-	beta := make([]float32, d.ValueHeads)
-	decay := make([]float32, d.ValueHeads)
+	beta, decay := d.ssmBeta, d.ssmDecay
 	for h := 0; h < d.ValueHeads; h++ {
 		if h >= len(a) || h >= len(dt) {
 			return nil, errors.New("Qwen3.5 SSM head parameter mismatch")
@@ -797,37 +1423,44 @@ func (d *Qwen35) linearAttention(x []float32, layer int) ([]float32, error) {
 		decay[h] = a[h] * softplus32(alphaLogits[h]+dt[h])
 	}
 	state := d.recurrent[layer]
-	core := make([]float32, valueWidth)
-	for h := 0; h < d.ValueHeads; h++ {
-		base := h * d.KeyDim * d.ValueDim
-		var factor = float32(math.Exp(float64(decay[h])))
-		for i := 0; i < d.KeyDim; i++ {
-			off := base + i*d.ValueDim
-			kval := kv[h*d.KeyDim+i]
-			for j := 0; j < d.ValueDim; j++ {
-				state[off+j] *= factor
+	core := d.ssmCore
+	clear(core)
+	if d.ssmWorkers > 1 {
+		d.ssmPool.run(d, state, qv, kv, v, beta, decay, core)
+	} else if d.ssmNative {
+		qwen35UpdateSSMHeadRange(qwen35SSMHeadTask{
+			state: state, qv: qv, kv: kv, v: v, beta: beta, decay: decay, core: core,
+			predicted: d.ssmPredicted, delta: d.ssmDelta, factors: d.ssmFactorScratch,
+			keyDim: d.KeyDim, valueDim: d.ValueDim, start: 0, end: d.ValueHeads, native: true,
+		})
+	} else {
+		for h := 0; h < d.ValueHeads; h++ {
+			base := h * d.KeyDim * d.ValueDim
+			factor := float32(math.Exp(float64(decay[h])))
+			predicted, delta := d.ssmPredicted, d.ssmDelta
+			clear(predicted)
+			// Decay each state element immediately before its contribution to
+			// predicted, avoiding a second full read of the recurrent matrix.
+			for i := 0; i < d.KeyDim; i++ {
+				off := base + i*d.ValueDim
+				kval := kv[h*d.KeyDim+i]
+				for j := 0; j < d.ValueDim; j++ {
+					decayed := state[off+j] * factor
+					state[off+j] = decayed
+					predicted[j] += decayed * kval
+				}
 			}
-			_ = kval
-		}
-		predicted := make([]float32, d.ValueDim)
-		for i := 0; i < d.KeyDim; i++ {
-			off := base + i*d.ValueDim
-			kval := kv[h*d.KeyDim+i]
 			for j := 0; j < d.ValueDim; j++ {
-				predicted[j] += state[off+j] * kval
+				delta[j] = (v[h*d.ValueDim+j] - predicted[j]) * beta[h]
 			}
-		}
-		delta := make([]float32, d.ValueDim)
-		for j := 0; j < d.ValueDim; j++ {
-			delta[j] = (v[h*d.ValueDim+j] - predicted[j]) * beta[h]
-		}
-		for i := 0; i < d.KeyDim; i++ {
-			off := base + i*d.ValueDim
-			kval := kv[h*d.KeyDim+i]
-			qval := qv[h*d.KeyDim+i]
-			for j := 0; j < d.ValueDim; j++ {
-				state[off+j] += kval * delta[j]
-				core[h*d.ValueDim+j] += state[off+j] * qval
+			for i := 0; i < d.KeyDim; i++ {
+				off := base + i*d.ValueDim
+				kval := kv[h*d.KeyDim+i]
+				qval := qv[h*d.KeyDim+i]
+				for j := 0; j < d.ValueDim; j++ {
+					state[off+j] += kval * delta[j]
+					core[h*d.ValueDim+j] += state[off+j] * qval
+				}
 			}
 		}
 	}
@@ -839,19 +1472,18 @@ func (d *Qwen35) linearAttention(x []float32, layer int) ([]float32, error) {
 		start := h * d.ValueDim
 		zhead := z[start : start+d.ValueDim]
 		segment := core[start : start+d.ValueDim]
-		normed, e := d.norm(segment, nw)
-		if e != nil {
+		if e := d.normInPlace(segment, nw); e != nil {
 			return nil, e
 		}
 		for j := 0; j < d.ValueDim; j++ {
-			segment[j] = normed[j] * silu32(zhead[j])
+			segment[j] *= silu32(zhead[j])
 		}
 	}
 	return d.mat(p+"ssm_out.weight", core)
 }
 
 func (d *Qwen35) fullAttention(x []float32, layer, position int) ([]float32, error) {
-	p := fmt.Sprintf("blk.%d.", layer)
+	p := d.layerPrefixes[layer]
 	qg, e := d.mat(p+"attn_q.weight", x)
 	if e != nil {
 		return nil, e
@@ -875,60 +1507,62 @@ func (d *Qwen35) fullAttention(x []float32, layer, position int) ([]float32, err
 	if e != nil {
 		return nil, e
 	}
-	q := make([]float32, d.Dim)
-	gate := make([]float32, d.Dim)
+	q, gate := d.fullQ, d.fullGate
 	for h := 0; h < d.Heads; h++ {
 		base := h * d.HeadDim * 2
 		seg := qg[base : base+d.HeadDim]
-		copy(gate[h*d.HeadDim:(h+1)*d.HeadDim], qg[base+d.HeadDim:base+2*d.HeadDim])
-		n, e := d.norm(seg, qw)
-		if e != nil {
+		qseg := q[h*d.HeadDim : (h+1)*d.HeadDim]
+		copy(qseg, seg)
+		if e := d.normInPlace(qseg, qw); e != nil {
 			return nil, e
 		}
-		copy(q[h*d.HeadDim:], n)
-		d.rope(q[h*d.HeadDim:(h+1)*d.HeadDim], position)
+		copy(gate[h*d.HeadDim:(h+1)*d.HeadDim], qg[base+d.HeadDim:base+2*d.HeadDim])
+		d.rope(qseg, position)
 	}
 	for h := 0; h < d.KVHeads; h++ {
 		seg := k[h*d.HeadDim : (h+1)*d.HeadDim]
-		n, e := d.norm(seg, kw)
-		if e != nil {
+		if e := d.normInPlace(seg, kw); e != nil {
 			return nil, e
 		}
-		copy(seg, n)
 		d.rope(seg, position)
 	}
 	width := d.KVHeads * d.HeadDim
 	off := position * width
 	copy(d.kCache[layer][off:off+width], k)
 	copy(d.vCache[layer][off:off+width], v)
-	att := make([]float32, d.Dim)
+	att := d.attnOutput
+	clear(att)
 	group := d.Heads / d.KVHeads
-	for h := 0; h < d.Heads; h++ {
-		kvh := h / group
-		qh := q[h*d.HeadDim : (h+1)*d.HeadDim]
-		scores := make([]float64, position+1)
-		mx := math.Inf(-1)
-		for pos := 0; pos <= position; pos++ {
-			base := pos*width + kvh*d.HeadDim
-			var dot float64
-			for j := 0; j < d.HeadDim; j++ {
-				dot += float64(qh[j]) * float64(d.kCache[layer][base+j])
+	if position+1 >= qwen35ParallelAttentionMinContext && d.attnWorkers > 1 {
+		d.ssmPool.runAttention(d, q, d.kCache[layer], d.vCache[layer], att, position)
+	} else {
+		for h := 0; h < d.Heads; h++ {
+			kvh := h / group
+			qh := q[h*d.HeadDim : (h+1)*d.HeadDim]
+			scores := d.attnScores[:position+1]
+			mx := math.Inf(-1)
+			for pos := 0; pos <= position; pos++ {
+				base := pos*width + kvh*d.HeadDim
+				var dot float64
+				for j := 0; j < d.HeadDim; j++ {
+					dot += float64(qh[j]) * float64(d.kCache[layer][base+j])
+				}
+				scores[pos] = dot / math.Sqrt(float64(d.HeadDim))
+				if scores[pos] > mx {
+					mx = scores[pos]
+				}
 			}
-			scores[pos] = dot / math.Sqrt(float64(d.HeadDim))
-			if scores[pos] > mx {
-				mx = scores[pos]
+			var total float64
+			for i := range scores {
+				scores[i] = math.Exp(scores[i] - mx)
+				total += scores[i]
 			}
-		}
-		var total float64
-		for i := range scores {
-			scores[i] = math.Exp(scores[i] - mx)
-			total += scores[i]
-		}
-		for pos := 0; pos <= position; pos++ {
-			prob := float32(scores[pos] / total)
-			base := pos*width + kvh*d.HeadDim
-			for j := 0; j < d.HeadDim; j++ {
-				att[h*d.HeadDim+j] += prob * d.vCache[layer][base+j]
+			for pos := 0; pos <= position; pos++ {
+				prob := float32(scores[pos] / total)
+				base := pos*width + kvh*d.HeadDim
+				for j := 0; j < d.HeadDim; j++ {
+					att[h*d.HeadDim+j] += prob * d.vCache[layer][base+j]
+				}
 			}
 		}
 	}
@@ -940,33 +1574,27 @@ func (d *Qwen35) fullAttention(x []float32, layer, position int) ([]float32, err
 
 func (d *Qwen35) Forward(token, position int) ([]float32, error) {
 	logits, _, err := d.forward(token, position, false)
-	return logits, err
+	if err != nil {
+		return nil, err
+	}
+	return append([]float32(nil), logits...), nil
 }
 
 // ForwardTrace is also used by the parity harness to locate the first layer
 // where the Go port diverges from the established Python reference.
 func (d *Qwen35) ForwardTrace(token, position int) ([]float32, [][]float32, error) {
-	return d.forward(token, position, true)
+	logits, trace, err := d.forward(token, position, true)
+	if err != nil {
+		return nil, trace, err
+	}
+	return append([]float32(nil), logits...), trace, nil
 }
 
 func (d *Qwen35) forward(token, position int, collectTrace bool) ([]float32, [][]float32, error) {
 	if token < 0 || position < 0 || position >= d.MaxSeq {
 		return nil, nil, errors.New("Qwen3.5 token or position outside configured range")
 	}
-	emb := d.GGUF.Tensors["token_embd.weight"]
-	if uint64(token) >= emb.Shape[0] {
-		return nil, nil, errors.New("token ID outside vocabulary")
-	}
-	block, bpb, e := gguf.BlockLayout(emb.Type)
-	if e != nil {
-		return nil, nil, e
-	}
-	rowBytes := emb.Shape[1] / block * bpb
-	raw := make([]byte, int(rowBytes))
-	if e = d.GGUF.ReadAt(emb.Name, uint64(token)*rowBytes, raw); e != nil {
-		return nil, nil, e
-	}
-	x, e := gguf.Dequantize(raw, emb.Type, int(emb.Shape[1]))
+	x, e := d.rowInto("token_embd.weight", token)
 	if e != nil {
 		return nil, nil, e
 	}
@@ -975,16 +1603,15 @@ func (d *Qwen35) forward(token, position int, collectTrace bool) ([]float32, [][
 		trace = make([][]float32, 0, d.Layers)
 	}
 	for layer := 0; layer < d.Layers; layer++ {
-		p := fmt.Sprintf("blk.%d.", layer)
-		residual := x
+		p := d.layerPrefixes[layer]
 		aw, e := d.weight(p + "attn_norm.weight")
 		if e != nil {
 			return nil, nil, e
 		}
-		h, e := d.norm(x, aw)
-		if e != nil {
+		if e = d.normInto(x, aw, d.normScratch); e != nil {
 			return nil, nil, e
 		}
+		h := d.normScratch
 		var branch []float32
 		if d.full[layer] {
 			branch, e = d.fullAttention(h, layer, position)
@@ -994,19 +1621,17 @@ func (d *Qwen35) forward(token, position int, collectTrace bool) ([]float32, [][
 		if e != nil {
 			return nil, nil, e
 		}
-		x = make([]float32, d.Dim)
 		for i := range x {
-			x[i] = residual[i] + branch[i]
+			x[i] += branch[i]
 		}
-		residual = x
 		fn, e := d.weight(p + "post_attention_norm.weight")
 		if e != nil {
 			return nil, nil, e
 		}
-		h, e = d.norm(x, fn)
-		if e != nil {
+		if e = d.normInto(x, fn, d.normScratch); e != nil {
 			return nil, nil, e
 		}
+		h = d.normScratch
 		gate, e := d.mat(p+"ffn_gate.weight", h)
 		if e != nil {
 			return nil, nil, e
@@ -1022,33 +1647,29 @@ func (d *Qwen35) forward(token, position int, collectTrace bool) ([]float32, [][
 		if e != nil {
 			return nil, nil, e
 		}
-		x = make([]float32, d.Dim)
 		for i := range x {
-			x[i] = residual[i] + down[i]
+			x[i] += down[i]
 		}
 		if collectTrace {
 			trace = append(trace, append([]float32(nil), x...))
 		}
 	}
-	d.cacheLen = position + 1
 	ow, e := d.weight("output_norm.weight")
 	if e != nil {
 		return nil, nil, e
 	}
-	x, e = d.norm(x, ow)
-	if e != nil {
+	if e = d.normInto(x, ow, d.normScratch); e != nil {
 		return nil, nil, e
 	}
 	if _, ok := d.GGUF.Tensors["output.weight"]; ok {
-		logits, err := d.mat("output.weight", x)
+		logits, err := d.mat("output.weight", d.normScratch)
 		return logits, trace, err
 	}
-	logits, err := d.GGUF.MatVec("token_embd.weight", x, 0)
+	logits, err := d.GGUF.MatVec("token_embd.weight", d.normScratch, 0)
 	return logits, trace, err
 }
 
 func (d *Qwen35) Reset() {
-	d.cacheLen = 0
 	d.lastPrefill = 0
 	d.lastGenerated = 0
 	for _, s := range d.convState {
@@ -1087,6 +1708,9 @@ func (d *Qwen35) Generate(ctx context.Context, prompt []int, tok *tokenizer.Toke
 		}
 		return err
 	}
+	if d.profileProjections {
+		clear(d.projectionStats)
+	}
 	select {
 	case <-ctx.Done():
 		return nil
@@ -1115,6 +1739,9 @@ func (d *Qwen35) Generate(ctx context.Context, prompt []int, tok *tokenizer.Toke
 		if err != nil {
 			return err
 		}
+		if d.tokenObserver != nil {
+			d.tokenObserver(next)
+		}
 		if tok.StopIDs[next] {
 			flush()
 			return nil
@@ -1128,7 +1755,7 @@ func (d *Qwen35) Generate(ctx context.Context, prompt []int, tok *tokenizer.Toke
 			flush()
 			return nil
 		}
-		logits, err = d.Forward(next, len(ids)-1)
+		logits, _, err = d.forward(next, len(ids)-1, false)
 		if err != nil {
 			return err
 		}
@@ -1139,3 +1766,13 @@ func (d *Qwen35) Generate(ctx context.Context, prompt []int, tok *tokenizer.Toke
 
 func (d *Qwen35) LastPrefill() time.Duration { return d.lastPrefill }
 func (d *Qwen35) LastGenerated() int         { return d.lastGenerated }
+
+// ProjectionStats returns the most recent Generate call's decode-only
+// MatVec timings, excluding prefill. The returned map is an owned snapshot.
+func (d *Qwen35) ProjectionStats() map[string]Qwen35ProjectionStat {
+	out := make(map[string]Qwen35ProjectionStat, len(d.projectionStats))
+	for name, stat := range d.projectionStats {
+		out[name] = stat
+	}
+	return out
+}

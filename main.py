@@ -1,8 +1,19 @@
 ﻿"""LocalAI GUI entry point; logs are written to logs/localai.log."""
 import logging
+import os
 import sys
 import traceback
 from pathlib import Path
+
+# Nuitka's PySide6 plugin stores Qt plugins in PySide6/qt-plugins.
+# In a standalone build Qt does not always discover that non-default path,
+# so configure it before importing Qt or constructing QApplication.
+_application_dir = Path(sys.argv[0]).resolve().parent
+_qt_plugin_dir = _application_dir / 'PySide6' / 'qt-plugins'
+_qt_platform_plugin_dir = _qt_plugin_dir / 'platforms'
+if _qt_platform_plugin_dir.is_dir():
+    os.environ['QT_PLUGIN_PATH'] = str(_qt_plugin_dir)
+    os.environ['QT_QPA_PLATFORM_PLUGIN_PATH'] = str(_qt_platform_plugin_dir)
 
 from PySide6.QtWidgets import QApplication, QMessageBox
 from app.window import MainWindow

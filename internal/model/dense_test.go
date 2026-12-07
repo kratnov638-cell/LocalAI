@@ -36,6 +36,137 @@ func TestSamplerTopKTopPAndPenaltyExempt(t *testing.T) {
 	}
 }
 
+func TestTopKSamplerMatchesFullVocabularyReference(t *testing.T) {
+	// Reference the previous implementation, which computes every softmax
+	// weight before selecting top-k. The optimized path must preserve seeded
+	// sampling results and candidate ordering exactly.
+	reference := func(logits []float32, topP float64, topK int, rng *rand.Rand) int {
+		maxLogit := float32(math.Inf(-1))
+		for _, value := range logits {
+			if value > maxLogit {
+				maxLogit = value
+			}
+		}
+		weights := make([]float64, len(logits))
+		for i, value := range logits {
+			weights[i] = math.Exp(float64(value - maxLogit))
+		}
+		candidates := topCandidates(logits, min(topK, len(logits)))
+		denominator := 0.0
+		for _, candidate := range candidates {
+			denominator += weights[candidate.index]
+		}
+		limit := len(candidates)
+		if topP < 1 {
+			var cumulative float64
+			limit = 0
+			for limit < len(candidates) {
+				cumulative += weights[candidates[limit].index] / denominator
+				limit++
+				if cumulative >= topP {
+					break
+				}
+			}
+		}
+		mass := 0.0
+		for i := 0; i < limit; i++ {
+			mass += weights[candidates[i].index]
+		}
+		target := rng.Float64() * mass
+		for i := 0; i < limit; i++ {
+			target -= weights[candidates[i].index]
+			if target <= 0 {
+				return candidates[i].index
+			}
+		}
+		return candidates[limit-1].index
+	}
+
+	for _, size := range []int{8, 257, 4096} {
+		logits := make([]float32, size)
+		for i := range logits {
+			logits[i] = float32(math.Sin(float64(i)*0.173)*9 + math.Cos(float64(i)*0.031)*2)
+		}
+		for _, topK := range []int{1, 5, 64, size + 10} {
+			for _, topP := range []float64{1, 0.95, 0.5, 0.01} {
+				wantRNG := rand.New(rand.NewSource(int64(size*1000 + topK*10 + int(topP*100))))
+				gotRNG := rand.New(rand.NewSource(int64(size*1000 + topK*10 + int(topP*100))))
+				want := reference(logits, topP, topK, wantRNG)
+				got, err := sample(logits, nil, 1, topP, 1, topK, nil, gotRNG)
+				if err != nil {
+					t.Fatalf("size=%d topK=%d topP=%g: %v", size, topK, topP, err)
+				}
+				if got != want {
+					t.Fatalf("size=%d topK=%d topP=%g: optimized=%d reference=%d", size, topK, topP, got, want)
+				}
+			}
+		}
+	}
+}
+
+func BenchmarkSampleTopKLargeVocabulary(b *testing.B) {
+	logits := make([]float32, 248320)
+	for i := range logits {
+		logits[i] = float32(math.Sin(float64(i)*0.017)*8 + math.Cos(float64(i)*0.003))
+	}
+	rng := rand.New(rand.NewSource(17))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := sample(logits, nil, 0.8, 0.95, 1, 40, nil, rng); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func TestGreedySamplerRejectsNonFiniteLogits(t *testing.T) {
+	for _, value := range []float32{float32(math.NaN()), float32(math.Inf(1)), float32(math.Inf(-1))} {
+		if _, err := sample([]float32{1, value, 0}, nil, 0, 1, 1, 0, nil, rand.New(rand.NewSource(1))); err == nil {
+			t.Fatalf("greedy sampler accepted non-finite logit %v", value)
+		}
+	}
+}
+
+func TestGreedySamplerWithNeutralPenaltyIsReadOnly(t *testing.T) {
+	logits := []float32{-2, 4, 4, 1}
+	before := append([]float32(nil), logits...)
+	got, err := sample(logits, []int{1, 3}, 0, 1, 1, 0, nil, rand.New(rand.NewSource(1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != 1 {
+		t.Fatalf("greedy argmax=%d, want first tied maximum at index 1", got)
+	}
+	for i := range logits {
+		if math.Float32bits(logits[i]) != math.Float32bits(before[i]) {
+			t.Fatalf("greedy sampler mutated logits[%d]: got %v want %v", i, logits[i], before[i])
+		}
+	}
+}
+
+func TestRMSInPlaceMatchesAllocatingReference(t *testing.T) {
+	x := []float32{0.25, -2, 1.5, 3, -0.125, 0.75}
+	w := []float32{1, 0.5, 2, -1, 1.25, 0.75}
+	var sum float64
+	for _, value := range x {
+		sum += float64(value) * float64(value)
+	}
+	scale := 1 / math.Sqrt(sum/float64(len(x))+1e-5)
+	want := make([]float32, len(x))
+	for i := range x {
+		want[i] = float32(float64(x[i]) * scale * float64(w[i]))
+	}
+	got := append([]float32(nil), x...)
+	if err := rmsInPlace(got, w, 1e-5); err != nil {
+		t.Fatal(err)
+	}
+	for i := range want {
+		if math.Float32bits(got[i]) != math.Float32bits(want[i]) {
+			t.Fatalf("RMS row %d: in-place=%v reference=%v", i, got[i], want[i])
+		}
+	}
+}
+
 func writeString(b *bytes.Buffer, s string) {
 	_ = binary.Write(b, binary.LittleEndian, uint64(len(s)))
 	b.WriteString(s)

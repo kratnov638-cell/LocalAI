@@ -8,9 +8,11 @@ import (
 	"math"
 	"math/rand"
 	"strings"
+	"sync"
 	"time"
 
 	"localai/internal/gguf"
+	"localai/internal/hwprofile"
 	"localai/internal/nativequant"
 	"localai/internal/tokenizer"
 )
@@ -21,7 +23,12 @@ type Zaya struct {
 	GGUF                                                              *gguf.File
 	Dim, Layers, Heads, KVHeads, HeadDim, RopeDim, Experts, ExpertDim int
 	Epsilon, RopeBase                                                 float64
-	MaxSeq, cacheLen                                                  int
+	MaxSeq                                                            int
+	ropeCoefficients                                                  *ropeTable
+	attnScores                                                        []float64
+	attnOutput                                                        []float32
+	ccaRaw, ccaPrevDepth, ccaCurDepth, ccaGrouped                     []float32
+	ccaQRes, ccaKRes, ccaQ, ccaK                                      []float32
 	lastPrefill                                                       time.Duration
 	lastGenerated                                                     int
 	kCache, vCache                                                    []float32 // [layer][position][kv_head][head_dim]
@@ -29,13 +36,35 @@ type Zaya struct {
 	weights                                                           map[string][]float32
 	expertCache                                                       map[string]*list.Element
 	expertLRU                                                         *list.List
-	expertCacheLimit                                                  int
+	expertCacheLimitBytes                                             uint64
+	expertCacheBytes                                                  uint64
 }
 
 type expertWeights struct {
 	name   string
 	id     int
+	packed []byte
 	values []float32
+	bytes  uint64
+}
+
+func (z *Zaya) cacheExpert(key string, item expertWeights) {
+	if item.bytes == 0 || item.bytes > z.expertCacheLimitBytes {
+		return
+	}
+	for z.expertCacheBytes+item.bytes > z.expertCacheLimitBytes {
+		old := z.expertLRU.Back()
+		if old == nil {
+			break
+		}
+		previous := old.Value.(expertWeights)
+		delete(z.expertCache, fmt.Sprintf("%s#%d", previous.name, previous.id))
+		z.expertCacheBytes -= previous.bytes
+		z.expertLRU.Remove(old)
+	}
+	elem := z.expertLRU.PushFront(item)
+	z.expertCache[key] = elem
+	z.expertCacheBytes += item.bytes
 }
 
 func NewZaya(g *gguf.File, maxSeq int) (*Zaya, error) {
@@ -48,7 +77,7 @@ func NewZaya(g *gguf.File, maxSeq int) (*Zaya, error) {
 		return nil, fmt.Errorf("Zaya requires zaya architecture, got %q", arch)
 	}
 	meta := func(k string, d float64) float64 { return number(m["zaya."+k], d) }
-	z := &Zaya{GGUF: g, MaxSeq: maxSeq, weights: map[string][]float32{}, expertCache: map[string]*list.Element{}, expertLRU: list.New(), expertCacheLimit: 4}
+	z := &Zaya{GGUF: g, MaxSeq: maxSeq, weights: map[string][]float32{}, expertCache: map[string]*list.Element{}, expertLRU: list.New(), expertCacheLimitBytes: hwprofile.RecommendedExpertCacheBytes()}
 	z.Layers = int(meta("block_count", 0))
 	z.Dim = int(meta("embedding_length", 0))
 	z.Heads = int(meta("attention.head_count", 0))
@@ -62,6 +91,13 @@ func NewZaya(g *gguf.File, maxSeq int) (*Zaya, error) {
 	if z.Layers != 80 || z.Dim != 2048 || z.Heads != 8 || z.KVHeads != 2 || z.HeadDim != 128 || z.RopeDim != 64 || z.Experts != 16 || z.ExpertDim != 256 {
 		return nil, errors.New("unsupported ZAYA dimensions; expected legacy 80-entry ZAYA1 layout")
 	}
+	if half := z.RopeDim / 2; half > 0 {
+		inverse := make([]float64, half)
+		for i := range inverse {
+			inverse[i] = 1 / math.Pow(z.RopeBase, float64(i)/float64(half))
+		}
+		z.ropeCoefficients = newRopeTable(z.MaxSeq, inverse, 1)
+	}
 	for _, name := range []string{"token_embd.weight", "output_norm.weight", "res_scale_hs.weight", "res_scale_hs.bias", "res_scale_res.weight", "res_scale_res.bias"} {
 		if _, ok := g.Tensors[name]; !ok {
 			return nil, fmt.Errorf("missing %s", name)
@@ -69,6 +105,16 @@ func NewZaya(g *gguf.File, maxSeq int) (*Zaya, error) {
 	}
 	z.kCache = make([]float32, z.Layers*maxSeq*z.KVHeads*z.HeadDim)
 	z.vCache = make([]float32, len(z.kCache))
+	z.attnScores = make([]float64, maxSeq)
+	z.attnOutput = make([]float32, 1024)
+	z.ccaRaw = make([]float32, 1280)
+	z.ccaPrevDepth = make([]float32, 1280)
+	z.ccaCurDepth = make([]float32, 1280)
+	z.ccaGrouped = make([]float32, 1280)
+	z.ccaQRes = make([]float32, 1024)
+	z.ccaKRes = make([]float32, 256)
+	z.ccaQ = make([]float32, 1024)
+	z.ccaK = make([]float32, 256)
 	z.convState = make([]float32, z.Layers*2*(z.Heads*z.HeadDim+z.KVHeads*z.HeadDim))
 	z.prevHidden = make([]float32, z.Layers*z.Dim)
 	for layer := 0; layer < z.Layers; layer++ {
@@ -160,7 +206,37 @@ func (z *Zaya) weight(name string) ([]float32, error) {
 }
 
 func (z *Zaya) mat(name string, x []float32) ([]float32, error) {
-	y, err := z.GGUF.MatVec(name, x, 0)
+	t, ok := z.GGUF.Tensors[name]
+	if !ok {
+		return nil, fmt.Errorf("missing tensor %q", name)
+	}
+	var y []float32
+	var err error
+	// ZAYA contains many small F32/F16 projection and router tensors. Sending
+	// them through GGUF.MatVec re-reads and dequantizes 16-row chunks on every
+	// token. Cache their decoded values once and reuse them for subsequent
+	// tokens; large quantized matrices continue through the native/mmap path.
+	if (t.Type == 0 || t.Type == 1) && len(t.Shape) == 2 {
+		rows, cols := int(t.Shape[0]), int(t.Shape[1])
+		if len(x) != cols {
+			return nil, fmt.Errorf("%s: expected input width %d, got %d", name, cols, len(x))
+		}
+		weights, weightErr := z.weight(name)
+		if weightErr != nil {
+			return nil, weightErr
+		}
+		y = make([]float32, rows)
+		for row := 0; row < rows; row++ {
+			var sum float32
+			base := row * cols
+			for col, value := range x {
+				sum += weights[base+col] * value
+			}
+			y[row] = sum
+		}
+	} else {
+		y, err = z.GGUF.MatVec(name, x, 0)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -193,8 +269,11 @@ func (z *Zaya) resScale(x, scale, bias []float32) ([]float32, error) {
 func (z *Zaya) rope(x []float32, pos int) {
 	half := z.RopeDim / 2
 	for i := 0; i < half; i++ {
-		a := float64(pos) / math.Pow(z.RopeBase, float64(i)/float64(half))
-		c, s := float32(math.Cos(a)), float32(math.Sin(a))
+		c, s, ok := z.ropeCoefficients.coefficients(pos, i)
+		if !ok {
+			a := float64(pos) / math.Pow(z.RopeBase, float64(i)/float64(half))
+			c, s = float32(math.Cos(a)), float32(math.Sin(a))
+		}
 		l, r := x[i], x[i+half]
 		x[i] = l*c - r*s
 		x[i+half] = l*s + r*c
@@ -211,7 +290,12 @@ func (z *Zaya) cca(layer int, h []float32, pos int) ([]float32, error) {
 	if e != nil {
 		return nil, e
 	}
-	raw := append(append([]float32{}, qraw...), kraw...)
+	raw := z.ccaRaw
+	if len(qraw)+len(kraw) != len(raw) {
+		return nil, fmt.Errorf("%sCCA Q/K projection width mismatch: q=%d k=%d expected=%d", p, len(qraw), len(kraw), len(raw))
+	}
+	copy(raw, qraw)
+	copy(raw[len(qraw):], kraw)
 	width := len(raw)
 	state := z.convState[layer*2*width : (layer+1)*2*width]
 	cw, e := z.weight(p + "ssm_conv1d.weight")
@@ -225,8 +309,8 @@ func (z *Zaya) cca(layer int, h []float32, pos int) ([]float32, error) {
 	if len(cw) != width*2 || len(cb) != width {
 		return nil, fmt.Errorf("%sCCA convolution shape mismatch", p)
 	}
-	prevDepth := make([]float32, width)
-	curDepth := make([]float32, width)
+	prevDepth, curDepth := z.ccaPrevDepth, z.ccaCurDepth
+	clear(prevDepth)
 	if pos > 0 {
 		for i := 0; i < width; i++ {
 			prevDepth[i] = state[i]*cw[i*2] + state[width+i]*cw[i*2+1] + cb[i]
@@ -248,7 +332,7 @@ func (z *Zaya) cca(layer int, h []float32, pos int) ([]float32, error) {
 	if len(convW) != 1280*128*2 || len(convB) != 1280 {
 		return nil, fmt.Errorf("%sCCA grouped convolution shape mismatch", p)
 	}
-	grouped := make([]float32, 1280)
+	grouped := z.ccaGrouped
 	for out := 0; out < 1280; out++ {
 		base := out * 256
 		var sum float32
@@ -260,8 +344,8 @@ func (z *Zaya) cca(layer int, h []float32, pos int) ([]float32, error) {
 	}
 	qPre := qraw
 	kPre := kraw
-	qRes := make([]float32, 1024)
-	kRes := make([]float32, 256)
+	qRes, kRes := z.ccaQRes, z.ccaKRes
+	clear(kRes)
 	for kvh := 0; kvh < 2; kvh++ {
 		for hq := 0; hq < 4; hq++ {
 			head := kvh*4 + hq
@@ -271,8 +355,7 @@ func (z *Zaya) cca(layer int, h []float32, pos int) ([]float32, error) {
 			}
 		}
 	}
-	q := make([]float32, 1024)
-	k := make([]float32, 256)
+	q, k := z.ccaQ, z.ccaK
 	ks, e := z.weight(p + "cca_k_scale.weight")
 	if e != nil {
 		return nil, e
@@ -316,12 +399,16 @@ func (z *Zaya) cca(layer int, h []float32, pos int) ([]float32, error) {
 		return nil, e
 	}
 	copy(prev, h)
-	value := append(append([]float32{}, vcur...), vdel...)
-	copy(z.vCache[off:off+cacheWidth], value)
-	att := make([]float32, 1024)
+	if len(vcur)+len(vdel) != cacheWidth {
+		return nil, fmt.Errorf("%sCCA value projection width mismatch: current=%d delayed=%d expected=%d", p, len(vcur), len(vdel), cacheWidth)
+	}
+	copy(z.vCache[off:off+len(vcur)], vcur)
+	copy(z.vCache[off+len(vcur):off+cacheWidth], vdel)
+	att := z.attnOutput
+	clear(att)
 	for head := 0; head < 8; head++ {
 		kvh := head / 4
-		scores := make([]float64, pos+1)
+		scores := z.attnScores[:pos+1]
 		mx := math.Inf(-1)
 		for t := 0; t <= pos; t++ {
 			base := (layer*z.MaxSeq+t)*cacheWidth + kvh*128
@@ -364,43 +451,122 @@ func (z *Zaya) expertMatVec(name string, expert int, x []float32) ([]float32, er
 	if elements%block != 0 {
 		return nil, errors.New("ZAYA expert dimensions not block aligned")
 	}
-	bytes := elements / block * bpb
-	raw := make([]byte, int(bytes))
-	if e = z.GGUF.ReadAt(name, uint64(expert)*bytes, raw); e != nil {
-		return nil, e
-	}
-	if y, ok, e := nativequant.MatVec(raw, x, rows, cols, t.Type, 0); e != nil {
-		return nil, e
-	} else if ok {
-		return y, nil
-	}
+	packedBytes := elements / block * bpb
 	key := fmt.Sprintf("%s#%d", name, expert)
 	var w []float32
-	if elem, exists := z.expertCache[key]; exists {
+	if tensorData, dataErr := z.GGUF.TensorData(name); dataErr != nil {
+		return nil, dataErr
+	} else if len(tensorData) > 0 {
+		start := uint64(expert) * packedBytes
+		end := start + packedBytes
+		if end < start || end > uint64(len(tensorData)) {
+			return nil, errors.New("ZAYA expert packed range is outside tensor data")
+		}
+		packed := tensorData[int(start):int(end)]
+		if y, used, nativeErr := nativequant.MatVec(packed, x, rows, cols, t.Type, 0); nativeErr != nil {
+			return nil, nativeErr
+		} else if used {
+			// The mapped tensor is already a stable zero-copy view. Do not copy each
+			// expert into the LRU: large MoE working sets otherwise churn gigabytes
+			// of short-lived packed buffers between generated tokens.
+			return y, nil
+		}
+		if elem, exists := z.expertCache[key]; exists {
+			z.expertLRU.MoveToFront(elem)
+			item := elem.Value.(expertWeights)
+			if len(item.values) > 0 {
+				w = item.values
+			} else {
+				z.expertLRU.Remove(elem)
+				delete(z.expertCache, key)
+				z.expertCacheBytes -= item.bytes
+			}
+		}
+		if w == nil {
+			w, e = gguf.Dequantize(packed, t.Type, rows*cols)
+			if e != nil {
+				return nil, e
+			}
+			weightBytes := uint64(len(w)) * 4
+			z.cacheExpert(key, expertWeights{name: name, id: expert, values: w, bytes: weightBytes})
+		}
+	} else if elem, exists := z.expertCache[key]; exists {
 		z.expertLRU.MoveToFront(elem)
-		w = elem.Value.(expertWeights).values
+		item := elem.Value.(expertWeights)
+		if len(item.packed) > 0 {
+			if y, used, nativeErr := nativequant.MatVec(item.packed, x, rows, cols, t.Type, 0); nativeErr != nil {
+				return nil, nativeErr
+			} else if used {
+				return y, nil
+			}
+			w, e = gguf.Dequantize(item.packed, t.Type, rows*cols)
+			if e != nil {
+				return nil, e
+			}
+			z.expertLRU.Remove(elem)
+			delete(z.expertCache, key)
+			z.expertCacheBytes -= item.bytes
+			weightBytes := uint64(len(w)) * 4
+			z.cacheExpert(key, expertWeights{name: name, id: expert, values: w, bytes: weightBytes})
+		} else {
+			w = item.values
+		}
 	} else {
+		raw := make([]byte, int(packedBytes))
+		if e = z.GGUF.ReadAt(name, uint64(expert)*packedBytes, raw); e != nil {
+			return nil, e
+		}
+		if y, used, nativeErr := nativequant.MatVec(raw, x, rows, cols, t.Type, 0); nativeErr != nil {
+			return nil, nativeErr
+		} else if used {
+			z.cacheExpert(key, expertWeights{name: name, id: expert, packed: raw, bytes: uint64(len(raw))})
+			return y, nil
+		}
 		w, e = gguf.Dequantize(raw, t.Type, rows*cols)
 		if e != nil {
 			return nil, e
 		}
-		elem := z.expertLRU.PushFront(expertWeights{name: name, id: expert, values: w})
-		z.expertCache[key] = elem
-		if z.expertLRU.Len() > z.expertCacheLimit {
-			old := z.expertLRU.Back()
-			item := old.Value.(expertWeights)
-			delete(z.expertCache, fmt.Sprintf("%s#%d", item.name, item.id))
-			z.expertLRU.Remove(old)
-		}
+		weightBytes := uint64(len(w)) * 4
+		z.cacheExpert(key, expertWeights{name: name, id: expert, values: w, bytes: weightBytes})
 	}
 	out := make([]float32, rows)
-	for r := 0; r < rows; r++ {
-		var sum float32
-		for c := 0; c < cols; c++ {
-			sum += w[r*cols+c] * x[c]
+	const rowsPerTask = 16
+	workers := min(hwprofile.WorkerLimit(), (rows+rowsPerTask-1)/rowsPerTask)
+	if workers <= 1 || rows < 64 {
+		for r := 0; r < rows; r++ {
+			var sum float32
+			for c := 0; c < cols; c++ {
+				sum += w[r*cols+c] * x[c]
+			}
+			out[r] = sum
 		}
-		out[r] = sum
+		return out, nil
 	}
+	tasks := make(chan int, workers*2)
+	var wg sync.WaitGroup
+	for worker := 0; worker < workers; worker++ {
+		wg.Add(1)
+		go func(worker int) {
+			defer wg.Done()
+			defer hwprofile.PinWorker(worker)()
+			for first := range tasks {
+				last := min(first+rowsPerTask, rows)
+				for r := first; r < last; r++ {
+					var sum float32
+					base := r * cols
+					for c := 0; c < cols; c++ {
+						sum += w[base+c] * x[c]
+					}
+					out[r] = sum
+				}
+			}
+		}(worker)
+	}
+	for first := 0; first < rows; first += rowsPerTask {
+		tasks <- first
+	}
+	close(tasks)
+	wg.Wait()
 	return out, nil
 }
 
@@ -620,12 +786,10 @@ func (z *Zaya) Forward(token, position int) ([]float32, error) {
 	if e != nil {
 		return nil, e
 	}
-	z.cacheLen = position + 1
 	return z.GGUF.MatVec("token_embd.weight", out, 0)
 }
 
 func (z *Zaya) Reset() {
-	z.cacheLen = 0
 	z.lastPrefill = 0
 	z.lastGenerated = 0
 	clear(z.convState)

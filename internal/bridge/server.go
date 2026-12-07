@@ -10,12 +10,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 	"sync"
 	"time"
 
 	"localai/internal/gguf"
+	"localai/internal/hwprofile"
 	"localai/internal/model"
+	"localai/internal/nativequant"
 	"localai/internal/tokenizer"
 )
 
@@ -56,6 +59,31 @@ func Serve(g *gguf.File, in io.Reader, out io.Writer, maxSeq int) error {
 	if maxSeq < 1 {
 		return errors.New("bridge context must be positive")
 	}
+	profile := hwprofile.Current()
+	if preload, reason := hwprofile.PreloadDecisionFor(profile.TotalRAM, profile.AvailableRAM, g.Size()); preload {
+		fmt.Fprintf(os.Stderr, "[LocalAI memory] warming %.2f GiB model pages before inference...\n", float64(g.Size())/(1<<30))
+		stats, err := g.PreloadMapped(func(done, total uint64) {
+			fmt.Fprintf(os.Stderr, "[LocalAI memory] preload progress: %.1f%%\n", 100*float64(done)/float64(total))
+		})
+		if err != nil {
+			return fmt.Errorf("preload GGUF before inference: %w", err)
+		} else {
+			fmt.Fprintf(os.Stderr, "[LocalAI memory] model pages warmed: %.2f GiB touched, pages=%d, elapsed=%.2fs; OS may evict file-backed pages under memory pressure; %s\n",
+				float64(stats.Bytes)/(1<<30), stats.Pages, stats.Elapsed.Seconds(), reason)
+		}
+	} else {
+		if profile.TotalRAM > 0 {
+			return fmt.Errorf("refusing to start inference without preloading model pages: %s (file=%.2f GiB)", reason, float64(g.Size())/(1<<30))
+		}
+		fmt.Fprintf(os.Stderr, "[LocalAI memory] preload skipped because physical-memory information is unavailable: %s (file=%.2f GiB)\n",
+			reason, float64(g.Size())/(1<<30))
+	}
+	nativeErr := nativequant.Status()
+	if nativeErr == nil {
+		fmt.Fprintf(os.Stderr, "[LocalAI hardware] %s; native_quant=enabled\n", profile.String())
+	} else {
+		fmt.Fprintf(os.Stderr, "[LocalAI hardware] %s; native_quant=portable-fallback (%v)\n", profile.String(), nativeErr)
+	}
 	tok, err := tokenizer.NewWithPath(g.Metadata, g.Path)
 	if err != nil {
 		return fmt.Errorf("load tokenizer: %w", err)
@@ -89,6 +117,7 @@ func Serve(g *gguf.File, in io.Reader, out io.Writer, maxSeq int) error {
 	activeID := ""
 	activeDone := make(chan struct{})
 	busy := false
+	var nativePostInferenceOnce sync.Once
 	for scanner.Scan() {
 		if busy {
 			select {
@@ -176,6 +205,13 @@ func Serve(g *gguf.File, in io.Reader, out io.Writer, maxSeq int) error {
 					_ = write(response{ID: id, Event: "progress", GeneratedTokens: m.LastGenerated(), PrefillMS: m.LastPrefill().Milliseconds()})
 					_ = write(response{ID: id, Event: "text", Text: piece})
 				}, temperature, topP, repetition, topK, maxNew)
+				if m.LastPrefill() > 0 || m.LastGenerated() > 0 {
+					nativePostInferenceOnce.Do(func() {
+						attempted, succeeded, failed := nativequant.NativeAffinityStats()
+						fmt.Fprintf(os.Stderr, "[LocalAI native] dll=%s capacity=%d groups=%d affinity_attempted=%d succeeded=%d failed=%d\n",
+							nativequant.NativeDLLVersion(), nativequant.NativeMaxThreads(), nativequant.NativeProcessorGroups(), attempted, succeeded, failed)
+					})
+				}
 				if err != nil {
 					_ = write(response{ID: id, Event: "error", Error: err.Error()})
 				}

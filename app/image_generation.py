@@ -37,16 +37,21 @@ class ImageGenerationWorker(QObject):
     @Slot()
     def run(self):
         started = time.perf_counter()
+        english = self.options.get("language") == "en"
         try:
             self.status.emit(
-                "Проверка модели генерации и runtime (CPU + AMD Vulkan)…"
-                if self.options.get("use_vulkan") else "Проверка модели генерации и runtime (CPU)…"
+                ("Checking image model and runtime (CPU + AMD Vulkan)…" if english else
+                 "Проверка модели генерации и runtime (CPU + AMD Vulkan)…")
+                if self.options.get("use_vulkan") else
+                ("Checking image model and runtime (CPU)…" if english else
+                 "Проверка модели генерации и runtime (CPU)…")
             )
             self.output_path.parent.mkdir(parents=True, exist_ok=True)
+            engine_options = {key: value for key, value in self.options.items() if key != "language"}
             self.engine.generate(
                 self.model_path, self.prompt, self.output_path,
                 progress=self.status.emit, cancelled=self.stop_event.is_set,
-                **self.options,
+                **engine_options,
             )
             if self.stop_event.is_set():
                 raise RuntimeError("Генерация отменена пользователем.")
@@ -67,6 +72,9 @@ class ImageGenerationPage(QWidget):
     def __init__(self, settings, project_root, parent=None):
         super().__init__(parent)
         self.settings = settings
+        self.language = settings.value("language", "ru", type=str)
+        if self.language not in ("ru", "en"):
+            self.language = "ru"
         self.project_root = Path(project_root).resolve()
         self.engine = GenerativeEngine(self.project_root)
         self.thread = None
@@ -82,60 +90,61 @@ class ImageGenerationPage(QWidget):
         self.model_path = QLineEdit(initial_model)
         self.model_path.setPlaceholderText("Путь к модели генерации (.gguf, .safetensors, .ckpt)")
         self.model_path.editingFinished.connect(lambda: self._sync_model_controls(self.model_path.text().strip()))
-        model_button = QPushButton("Выбрать модель…")
-        model_button.clicked.connect(self.choose_model)
+        self.choose_model_button = QPushButton()
+        self.choose_model_button.clicked.connect(self.choose_model)
         model_row.addWidget(self.model_path, 1)
-        model_row.addWidget(model_button)
-        form.addRow("Модель:", model_row)
+        model_row.addWidget(self.choose_model_button)
+        self.model_form_label = QLabel()
+        form.addRow(self.model_form_label, model_row)
 
         self.prompt = QPlainTextEdit()
         self.prompt.setMaximumHeight(90)
         self.prompt.setPlaceholderText("Опишите изображение. Например: a red fox in a snowy forest, cinematic lighting")
-        form.addRow("Промпт:", self.prompt)
+        self.prompt_form_label = QLabel()
+        form.addRow(self.prompt_form_label, self.prompt)
         self.negative_prompt = QLineEdit()
         self.negative_prompt.setPlaceholderText("Необязательный negative prompt")
-        form.addRow("Исключить:", self.negative_prompt)
+        self.negative_form_label = QLabel()
+        form.addRow(self.negative_form_label, self.negative_prompt)
 
         options = QHBoxLayout()
         self.width = self._spin(64, 2048, 512, 64)
         self.height = self._spin(64, 2048, 512, 64)
         self.steps = self._spin(1, 150, 20, 1)
         self.seed = self._spin(-1, 2147483647, 42, 1)
-        for label, control in (("Ширина", self.width), ("Высота", self.height),
-                               ("Шаги", self.steps), ("Seed (-1 — случайный)", self.seed)):
-            options.addWidget(QLabel(label))
+        self.option_labels = [QLabel() for _ in range(4)]
+        for label, control in zip(self.option_labels, (self.width, self.height, self.steps, self.seed)):
+            options.addWidget(label)
             options.addWidget(control)
-        form.addRow("Параметры:", options)
+        self.parameters_form_label = QLabel()
+        form.addRow(self.parameters_form_label, options)
         self._selected_architecture = None
         if initial_model:
             self._sync_model_controls(initial_model)
         layout.addLayout(form)
 
         action_row = QHBoxLayout()
-        self.generate_button = QPushButton("Сгенерировать изображение")
+        self.generate_button = QPushButton()
         self.generate_button.clicked.connect(self.generate)
-        self.cancel_button = QPushButton("Остановить")
+        self.cancel_button = QPushButton()
         self.cancel_button.setEnabled(False)
         self.cancel_button.clicked.connect(self.cancel_generation)
-        self.open_output_button = QPushButton("Открыть результат…")
+        self.open_output_button = QPushButton()
         self.open_output_button.clicked.connect(self.open_output)
         action_row.addWidget(self.generate_button)
         action_row.addWidget(self.cancel_button)
         action_row.addWidget(self.open_output_button)
         layout.addLayout(action_row)
 
-        backend_label = "AMD Vulkan + CPU" if settings.value("image_vulkan_enabled", False, type=bool) else "CPU"
-        self.status_label = QLabel(
-            f"Отдельный движок генерации · {backend_label}. Модель: {initial_model or 'не найдена в ' + str(self.engine.models_dir)}. "
-            "Выбирать внешний исполняемый файл не требуется."
-        )
+        self.status_label = QLabel()
         self.status_label.setWordWrap(True)
         layout.addWidget(self.status_label)
-        self.preview = QLabel("Здесь появится готовое изображение")
+        self.preview = QLabel()
         self.preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.preview.setMinimumHeight(260)
         self.preview.setStyleSheet("QLabel { background: rgba(12, 15, 21, 175); color: white; border: 1px solid rgba(255,255,255,55); }")
         layout.addWidget(self.preview, 1)
+        self.apply_language()
 
     @staticmethod
     def _spin(minimum, maximum, value, step):
@@ -151,9 +160,10 @@ class ImageGenerationPage(QWidget):
         start_dir = str(current if current.is_dir() else current.parent)
         path, _ = QFileDialog.getOpenFileName(
             self,
-            "Выберите модель генерации изображений",
+            "Choose image-generation model" if self.language == "en" else "Выберите модель генерации изображений",
             start_dir,
-            "Модели изображений (*.gguf *.safetensors *.ckpt);;Все файлы (*.*)",
+            ("Image models (*.gguf *.safetensors *.ckpt);;All files (*.*)" if self.language == "en" else
+             "Модели изображений (*.gguf *.safetensors *.ckpt);;Все файлы (*.*)"),
         )
         if path:
             self.model_path.setText(path)
@@ -172,10 +182,65 @@ class ImageGenerationPage(QWidget):
         if is_flux3:
             self.steps.setValue(16)
             self.negative_prompt.setEnabled(False)
-            self.negative_prompt.setPlaceholderText("FLUX.3 Klein distilled: CFG 1.0, negative prompt не используется")
+            self.negative_prompt.setPlaceholderText(
+                "FLUX.3 Klein distilled: CFG 1.0; negative prompt is not used"
+                if self.language == "en" else
+                "FLUX.3 Klein distilled: CFG 1.0, negative prompt не используется"
+            )
         else:
             self.negative_prompt.setEnabled(True)
-            self.negative_prompt.setPlaceholderText("Необязательный negative prompt")
+            self.negative_prompt.setPlaceholderText(
+                "Optional negative prompt" if self.language == "en" else "Необязательный negative prompt"
+            )
+
+    def set_language(self, language):
+        if language not in ("ru", "en"):
+            return
+        self.language = language
+        self.apply_language()
+
+    def apply_language(self):
+        en = self.language == "en"
+        self.model_form_label.setText("Model:" if en else "Модель:")
+        self.model_path.setPlaceholderText(
+            "Path to image model (.gguf, .safetensors, .ckpt)" if en else
+            "Путь к модели генерации (.gguf, .safetensors, .ckpt)"
+        )
+        self.choose_model_button.setText("Choose model…" if en else "Выбрать модель…")
+        self.prompt_form_label.setText("Prompt:" if en else "Промпт:")
+        self.prompt.setPlaceholderText(
+            "Describe the image. For example: a red fox in a snowy forest, cinematic lighting" if en else
+            "Опишите изображение. Например: a red fox in a snowy forest, cinematic lighting"
+        )
+        self.negative_form_label.setText("Negative prompt:" if en else "Исключить:")
+        self.parameters_form_label.setText("Parameters:" if en else "Параметры:")
+        for label, text in zip(self.option_labels, (
+            ("Width", "Height", "Steps", "Seed (-1 = random)") if en else
+            ("Ширина", "Высота", "Шаги", "Seed (-1 — случайный)")
+        )):
+            label.setText(text)
+        self.generate_button.setText("Generate image" if en else "Сгенерировать изображение")
+        self.cancel_button.setText("Stop" if en else "Остановить")
+        self.open_output_button.setText("Open result…" if en else "Открыть результат…")
+        if self.output_path is None:
+            self.preview.setText("The generated image will appear here" if en else "Здесь появится готовое изображение")
+        else:
+            self.show_image()
+        if self._selected_architecture == "flux3":
+            self.negative_prompt.setPlaceholderText(
+                "FLUX.3 Klein distilled: CFG 1.0; negative prompt is not used" if en else
+                "FLUX.3 Klein distilled: CFG 1.0, negative prompt не используется"
+            )
+        elif self.negative_prompt.isEnabled():
+            self.negative_prompt.setPlaceholderText("Optional negative prompt" if en else "Необязательный negative prompt")
+        if self.thread is None:
+            backend = "AMD Vulkan + CPU" if self.settings.value("image_vulkan_enabled", False, type=bool) else "CPU"
+            model = self.model_path.text().strip() or ("not found in " if en else "не найдена в ") + str(self.engine.models_dir)
+            self.status_label.setText(
+                f"Separate image-generation engine · {backend}. Model: {model}. No external executable selection is required."
+                if en else
+                f"Отдельный движок генерации · {backend}. Модель: {model}. Выбирать внешний исполняемый файл не требуется."
+            )
 
     def generate(self):
         if self.thread is not None:
@@ -183,12 +248,13 @@ class ImageGenerationPage(QWidget):
         model = Path(self.model_path.text().strip().strip('"')).expanduser()
         prompt = self.prompt.toPlainText().strip()
         if not prompt:
-            QMessageBox.warning(self, "Нет промпта", "Сначала опишите изображение.")
+            QMessageBox.warning(self, "No prompt" if self.language == "en" else "Нет промпта",
+                                "Describe the image first." if self.language == "en" else "Сначала опишите изображение.")
             return
         try:
             self.engine.inspect_model(model)
         except GenerativeModelError as exc:
-            QMessageBox.warning(self, "Модель не подходит", str(exc))
+            QMessageBox.warning(self, "Unsupported model" if self.language == "en" else "Модель не подходит", str(exc))
             return
         self.settings.setValue("image_model_path", str(model.resolve()))
         output_dir = self.project_root / "generated_images"
@@ -201,10 +267,11 @@ class ImageGenerationPage(QWidget):
             # Let stable-diffusion.cpp select physical cores (threads=0).
             "threads": 0,
             "use_vulkan": self.settings.value("image_vulkan_enabled", False, type=bool),
+            "language": self.language,
         }
         self.generate_button.setEnabled(False)
         self.cancel_button.setEnabled(True)
-        self.status_label.setText("Движок проверяет модель и её компоненты…")
+        self.status_label.setText("Checking model and its components…" if self.language == "en" else "Движок проверяет модель и её компоненты…")
         self.status_changed.emit(self.status_label.text())
         self.thread = QThread(self)
         self.worker = ImageGenerationWorker(self.engine, model.resolve(), prompt, output, options)
@@ -223,21 +290,28 @@ class ImageGenerationPage(QWidget):
     def generation_completed(self, path, elapsed):
         self.output_path = Path(path)
         self.show_image()
-        self.status_label.setText(f"Готово за {elapsed:.1f} с · {path}")
+        self.status_label.setText(
+            f"Completed in {elapsed:.1f} s · {path}" if self.language == "en" else
+            f"Готово за {elapsed:.1f} с · {path}"
+        )
         self.status_changed.emit(self.status_label.text())
 
     @Slot(str)
     def generation_failed(self, message):
-        cancelled = "отменена пользователем" in message.casefold()
-        self.status_label.setText("Генерация остановлена." if cancelled else "Ошибка генерации. Подробности — в Консоли / Логи.")
+        cancelled = "отменена пользователем" in message.casefold() or "cancelled by user" in message.casefold()
+        self.status_label.setText(
+            ("Generation stopped." if cancelled else "Generation failed. See Console / Logs for details.")
+            if self.language == "en" else
+            ("Генерация остановлена." if cancelled else "Ошибка генерации. Подробности — в Консоли / Логи.")
+        )
         self.status_changed.emit(self.status_label.text())
         if not cancelled:
-            QMessageBox.critical(self, "Ошибка генерации изображения", message)
+            QMessageBox.critical(self, "Image generation error" if self.language == "en" else "Ошибка генерации изображения", message)
 
     def cancel_generation(self):
         if self.worker is not None:
             self.cancel_button.setEnabled(False)
-            self.status_label.setText("Остановка генерации…")
+            self.status_label.setText("Stopping generation…" if self.language == "en" else "Остановка генерации…")
             self.worker.cancel()
 
     @Slot()
@@ -259,7 +333,10 @@ class ImageGenerationPage(QWidget):
             return
         pixmap = QPixmap(str(self.output_path))
         if pixmap.isNull():
-            self.preview.setText(f"Изображение сохранено: {self.output_path}")
+            self.preview.setText(
+                f"Image saved: {self.output_path}" if self.language == "en" else
+                f"Изображение сохранено: {self.output_path}"
+            )
             return
         self.preview.setPixmap(pixmap.scaled(
             self.preview.size(), Qt.AspectRatioMode.KeepAspectRatio,
@@ -272,7 +349,12 @@ class ImageGenerationPage(QWidget):
             self.show_image()
 
     def open_output(self):
-        path, _ = QFileDialog.getOpenFileName(self, "Открыть изображение", str(self.project_root / "generated_images"), "Изображения (*.png *.jpg *.jpeg *.webp *.bmp)")
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Open image" if self.language == "en" else "Открыть изображение",
+            str(self.project_root / "generated_images"),
+            "Images (*.png *.jpg *.jpeg *.webp *.bmp)" if self.language == "en" else
+            "Изображения (*.png *.jpg *.jpeg *.webp *.bmp)"
+        )
         if path:
             self.output_path = Path(path)
             self.show_image()

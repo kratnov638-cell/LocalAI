@@ -79,6 +79,10 @@ func (d *Dense) ForwardSequence(tokens []int, ctx context.Context) ([]float32, e
 		}
 	}
 	group, kvWidth := d.Heads/d.KVHeads, d.KVHeads*d.HeadDim
+	attStorage := make([]float32, len(tokens)*d.Dim)
+	attAll := make([][]float32, len(tokens))
+	scoresScratch := make([]float64, d.MaxSeq)
+	attOutput := make([]float32, d.Dim)
 	for layer := 0; layer < d.Layers; layer++ {
 		select {
 		case <-ctx.Done():
@@ -167,7 +171,6 @@ func (d *Dense) ForwardSequence(tokens []int, ctx context.Context) ([]float32, e
 			copy(d.kCache[layer][off:off+kvWidth], k)
 			copy(d.vCache[layer][off:off+kvWidth], vAll[token])
 		}
-		attAll := make([][]float32, len(tokens))
 		for token := range tokens {
 			select {
 			case <-ctx.Done():
@@ -178,11 +181,12 @@ func (d *Dense) ForwardSequence(tokens []int, ctx context.Context) ([]float32, e
 			if d.SlidingWindow > 0 && token+1 > d.SlidingWindow {
 				start = token + 1 - d.SlidingWindow
 			}
-			att := make([]float32, d.Dim)
+			att := attOutput
+			clear(att)
 			for head := 0; head < d.Heads; head++ {
 				kvh := head / group
 				qh := qAll[token][head*d.HeadDim : (head+1)*d.HeadDim]
-				scores := make([]float64, token+1-start)
+				scores := scoresScratch[:token+1-start]
 				mx := math.Inf(-1)
 				for pos := start; pos <= token; pos++ {
 					base := pos*kvWidth + kvh*d.HeadDim
@@ -208,7 +212,9 @@ func (d *Dense) ForwardSequence(tokens []int, ctx context.Context) ([]float32, e
 					}
 				}
 			}
-			attAll[token] = att
+			row := attStorage[token*d.Dim : (token+1)*d.Dim]
+			copy(row, att)
+			attAll[token] = row
 		}
 		on, e := d.find(p + "attn_output.weight")
 		if e != nil {
@@ -218,11 +224,9 @@ func (d *Dense) ForwardSequence(tokens []int, ctx context.Context) ([]float32, e
 		if e != nil {
 			return nil, e
 		}
-		residual := make([][]float32, len(tokens))
 		for i := range x {
-			residual[i] = make([]float32, d.Dim)
-			for j := range residual[i] {
-				residual[i][j] = x[i][j] + ao[i][j]
+			for j := range x[i] {
+				x[i][j] += ao[i][j]
 			}
 		}
 		ffnName := "ffn_norm.weight"
@@ -237,7 +241,7 @@ func (d *Dense) ForwardSequence(tokens []int, ctx context.Context) ([]float32, e
 		if e != nil {
 			return nil, e
 		}
-		h, e = rmsBatch(residual, fw, d.Epsilon)
+		h, e = rmsBatch(x, fw, d.Epsilon)
 		if e != nil {
 			return nil, e
 		}
@@ -270,15 +274,12 @@ func (d *Dense) ForwardSequence(tokens []int, ctx context.Context) ([]float32, e
 		if e != nil {
 			return nil, e
 		}
-		x = make([][]float32, len(tokens))
 		for i := range x {
-			x[i] = make([]float32, d.Dim)
 			for j := range x[i] {
-				x[i][j] = residual[i][j] + down[i][j]
+				x[i][j] += down[i][j]
 			}
 		}
 	}
-	d.cacheLen = len(tokens)
 	outName, e := d.find("output_norm.weight", "norm.weight")
 	if e != nil {
 		return nil, e

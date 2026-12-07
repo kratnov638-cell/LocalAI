@@ -61,3 +61,59 @@ func TestQwenPretokenizerSplitsUnicodeAndDigits(t *testing.T) {
 		}
 	}
 }
+
+func TestLlamaSentencePieceUnigramEncodeDecode(t *testing.T) {
+	meta := map[string]any{
+		"tokenizer.ggml.tokens": []any{"<unk>", "<s>", "</s>", "<0x20>", "<0x41>", "<0x42>", "▁Hello", "▁world", "!"},
+		"tokenizer.ggml.scores": []any{float64(-1000), float64(-1000), float64(-1000), float64(0), float64(0), float64(0), float64(-1), float64(-2), float64(-3)},
+		"tokenizer.ggml.model":  "llama", "tokenizer.ggml.add_space_prefix": true,
+		"tokenizer.ggml.add_bos_token": true, "tokenizer.ggml.bos_token_id": uint32(1), "tokenizer.ggml.eos_token_id": uint32(2),
+	}
+	tok, err := New(meta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !tok.Unigram {
+		t.Fatal("expected SentencePiece Unigram mode")
+	}
+	ids, err := tok.Encode("Hello world", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []int{1, 6, 7}
+	if len(ids) != len(want) {
+		t.Fatalf("ids=%v want=%v", ids, want)
+	}
+	for i := range want {
+		if ids[i] != want[i] {
+			t.Fatalf("ids=%v want=%v", ids, want)
+		}
+	}
+	if got := tok.Decode(ids[1:]); got != "Hello world" {
+		t.Fatalf("decode=%q", got)
+	}
+}
+
+func TestLlamaSentencePieceByteFallbackStreaming(t *testing.T) {
+	meta := map[string]any{
+		"tokenizer.ggml.tokens": []any{"<unk>", "<s>", "</s>", "<0xC3>", "<0xA9>"},
+		"tokenizer.ggml.scores": []any{float64(-1000), float64(-1000), float64(-1000), float64(0), float64(0)},
+		"tokenizer.ggml.model":  "llama",
+	}
+	tok, err := New(meta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids, err := tok.Encode("é", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := tok.Decode(ids); got != "é" {
+		t.Fatalf("decode=%q ids=%v", got, ids)
+	}
+	d := tok.NewDecoder()
+	got := tok.DecodeToken(ids[0], d) + tok.DecodeToken(ids[1], d) + d.Flush()
+	if got != "é" {
+		t.Fatalf("stream decode=%q ids=%v", got, ids)
+	}
+}

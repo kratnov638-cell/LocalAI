@@ -15,6 +15,9 @@ import (
 	"localai/internal/tokenizer"
 )
 
+// Dense is a stateful, single-request decoder. Forward/Generate mutate KV
+// caches and the projection scratch below; callers must serialize operations
+// on one instance (the bridge owns one active generation per model session).
 type Dense struct {
 	GGUF                                                           *gguf.File
 	Arch                                                           string
@@ -23,8 +26,13 @@ type Dense struct {
 	RopeScaling                                                    string
 	SlidingWindow                                                  int
 	MaxSeq                                                         int
+	ropeCoefficients                                               *ropeTable
+	attnScores                                                     []float64
+	attnOutput                                                     []float32
+	qScratch, kScratch, vScratch                                   []float32
+	attnProjScratch, gateScratch, upScratch, downScratch           []float32
+	residualScratch                                                []float32
 	kCache, vCache                                                 [][]float32 // [layer][position][kv_head*head_dim]
-	cacheLen                                                       int
 	weights                                                        map[string][]float32
 	lastPrefill                                                    time.Duration
 	lastGenerated                                                  int
@@ -128,6 +136,30 @@ func NewDense(g *gguf.File, maxSeq int) (*Dense, error) {
 	if d.RopeDim < 1 || d.RopeDim > d.HeadDim {
 		return nil, fmt.Errorf("invalid rotary dimension %d for head width %d", d.RopeDim, d.HeadDim)
 	}
+	if half := d.RopeDim / 2; half > 0 {
+		inverse := make([]float64, half)
+		for i := range inverse {
+			inv := 1 / math.Pow(d.RopeBase, float64(i)/float64(half))
+			if d.RopeScaling == "llama3" && d.RopeFactor > 1 {
+				wl := 2 * math.Pi / math.Max(inv, 1e-12)
+				low := d.RopeOriginal / math.Max(d.RopeLow, 1e-6)
+				high := d.RopeOriginal / math.Max(d.RopeHigh, 1e-6)
+				smooth := (d.RopeOriginal/math.Max(wl, 1e-12) - d.RopeLow) / math.Max(d.RopeHigh-d.RopeLow, 1e-6)
+				interp := (1-smooth)*(inv/d.RopeFactor) + smooth*inv
+				if wl > low {
+					inv /= d.RopeFactor
+				} else if wl >= high {
+					inv = interp
+				}
+			}
+			inverse[i] = inv
+		}
+		divisor := 1.0
+		if d.RopeScaling == "linear" && d.RopeFactor > 1 {
+			divisor = d.RopeFactor
+		}
+		d.ropeCoefficients = newRopeTable(d.MaxSeq, inverse, divisor)
+	}
 	if _, ok := g.Tensors["token_embd.weight"]; !ok {
 		if _, ok := g.Tensors["tok_embeddings.weight"]; !ok {
 			return nil, errors.New("missing token embedding tensor")
@@ -140,7 +172,17 @@ func NewDense(g *gguf.File, maxSeq int) (*Dense, error) {
 	}
 	d.kCache = make([][]float32, d.Layers)
 	d.vCache = make([][]float32, d.Layers)
+	d.attnScores = make([]float64, maxSeq)
+	d.attnOutput = make([]float32, d.Dim)
 	cacheWidth := d.KVHeads * d.HeadDim
+	d.qScratch = make([]float32, d.Dim)
+	d.kScratch = make([]float32, cacheWidth)
+	d.vScratch = make([]float32, cacheWidth)
+	d.attnProjScratch = make([]float32, d.Dim)
+	d.gateScratch = make([]float32, d.FFN)
+	d.upScratch = make([]float32, d.FFN)
+	d.downScratch = make([]float32, d.Dim)
+	d.residualScratch = make([]float32, d.Dim)
 	for i := 0; i < d.Layers; i++ {
 		d.kCache[i] = make([]float32, maxSeq*cacheWidth)
 		d.vCache[i] = make([]float32, maxSeq*cacheWidth)
@@ -213,39 +255,63 @@ func (d *Dense) matvec(name string, x []float32) ([]float32, error) {
 	if len(t.Shape) != 2 {
 		return nil, fmt.Errorf("%s: expected matrix", name)
 	}
-	y, e := d.GGUF.MatVec(name, x, 0)
-	if e != nil {
-		return nil, e
+	y := make([]float32, int(t.Shape[0]))
+	if err := d.matvecInto(name, x, y); err != nil {
+		return nil, err
+	}
+	return y, nil
+}
+
+func (d *Dense) matvecInto(name string, x, dst []float32) error {
+	t, ok := d.GGUF.Tensors[name]
+	if !ok {
+		return fmt.Errorf("missing matrix %q", name)
+	}
+	if len(t.Shape) != 2 {
+		return fmt.Errorf("%s: expected matrix", name)
+	}
+	if len(dst) != int(t.Shape[0]) {
+		return fmt.Errorf("%s: destination length %d, expected %d", name, len(dst), t.Shape[0])
+	}
+	if e := d.GGUF.MatVecInto(name, x, 0, dst); e != nil {
+		return e
 	}
 	bias := strings.TrimSuffix(name, "weight") + "bias"
 	if _, ok := d.GGUF.Tensors[bias]; ok {
 		b, e := d.weight(bias)
 		if e != nil {
-			return nil, e
+			return e
 		}
-		if len(b) != len(y) {
-			return nil, fmt.Errorf("%s: bias size mismatch", bias)
+		if len(b) != len(dst) {
+			return fmt.Errorf("%s: bias size mismatch", bias)
 		}
-		for i := range y {
-			y[i] += b[i]
+		for i := range dst {
+			dst[i] += b[i]
 		}
 	}
-	return y, nil
+	return nil
 }
 func rms(x, w []float32, eps float64) ([]float32, error) {
+	out := append([]float32(nil), x...)
+	if err := rmsInPlace(out, w, eps); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func rmsInPlace(x, w []float32, eps float64) error {
 	if len(x) != len(w) || len(x) == 0 {
-		return nil, errors.New("RMSNorm shape mismatch")
+		return errors.New("RMSNorm shape mismatch")
 	}
 	var sum float64
 	for _, v := range x {
 		sum += float64(v) * float64(v)
 	}
 	scale := 1 / math.Sqrt(sum/float64(len(x))+eps)
-	out := make([]float32, len(x))
 	for i := range x {
-		out[i] = float32(float64(x[i]) * scale * float64(w[i]))
+		x[i] = float32(float64(x[i]) * scale * float64(w[i]))
 	}
-	return out, nil
+	return nil
 }
 func sigmoid(x float32) float32 {
 	if x > 80 {
@@ -264,24 +330,29 @@ func (d *Dense) applyRopeHead(x []float32, position int) {
 	rot -= rot % 2
 	half := rot / 2
 	for i := 0; i < half; i++ {
-		inv := 1 / math.Pow(d.RopeBase, float64(i)/float64(max(half, 1)))
-		if d.RopeScaling == "llama3" && d.RopeFactor > 1 {
-			wl := 2 * math.Pi / math.Max(inv, 1e-12)
-			low := d.RopeOriginal / math.Max(d.RopeLow, 1e-6)
-			high := d.RopeOriginal / math.Max(d.RopeHigh, 1e-6)
-			smooth := (d.RopeOriginal/math.Max(wl, 1e-12) - d.RopeLow) / math.Max(d.RopeHigh-d.RopeLow, 1e-6)
-			interp := (1-smooth)*(inv/d.RopeFactor) + smooth*inv
-			if wl > low {
-				inv /= d.RopeFactor
-			} else if wl >= high {
-				inv = interp
+		var c, s float32
+		if cachedCos, cachedSin, ok := d.ropeCoefficients.coefficients(position, i); ok {
+			c, s = cachedCos, cachedSin
+		} else {
+			inv := 1 / math.Pow(d.RopeBase, float64(i)/float64(max(half, 1)))
+			if d.RopeScaling == "llama3" && d.RopeFactor > 1 {
+				wl := 2 * math.Pi / math.Max(inv, 1e-12)
+				low := d.RopeOriginal / math.Max(d.RopeLow, 1e-6)
+				high := d.RopeOriginal / math.Max(d.RopeHigh, 1e-6)
+				smooth := (d.RopeOriginal/math.Max(wl, 1e-12) - d.RopeLow) / math.Max(d.RopeHigh-d.RopeLow, 1e-6)
+				interp := (1-smooth)*(inv/d.RopeFactor) + smooth*inv
+				if wl > low {
+					inv /= d.RopeFactor
+				} else if wl >= high {
+					inv = interp
+				}
 			}
+			angle := float64(position) * inv
+			if d.RopeScaling == "linear" && d.RopeFactor > 1 {
+				angle /= d.RopeFactor
+			}
+			c, s = float32(math.Cos(angle)), float32(math.Sin(angle))
 		}
-		angle := float64(position) * inv
-		if d.RopeScaling == "linear" && d.RopeFactor > 1 {
-			angle /= d.RopeFactor
-		}
-		c, s := float32(math.Cos(angle)), float32(math.Sin(angle))
 		if d.Arch == "llama" {
 			a, b := x[2*i], x[2*i+1]
 			x[2*i] = a*c - b*s
@@ -310,7 +381,8 @@ func (d *Dense) Forward(token, position int) ([]float32, error) {
 	kvWidth := d.KVHeads * d.HeadDim
 	for layer := 0; layer < d.Layers; layer++ {
 		p := fmt.Sprintf("blk.%d.", layer)
-		pre := append([]float32(nil), x...)
+		pre := d.residualScratch
+		copy(pre, x)
 		an, e := d.find(p + "attn_norm.weight")
 		if e != nil {
 			return nil, e
@@ -319,8 +391,8 @@ func (d *Dense) Forward(token, position int) ([]float32, error) {
 		if e != nil {
 			return nil, e
 		}
-		h, e := rms(x, nw, d.Epsilon)
-		if e != nil {
+		h := x
+		if e = rmsInPlace(h, nw, d.Epsilon); e != nil {
 			return nil, e
 		}
 		qn, e := d.find(p + "attn_q.weight")
@@ -335,16 +407,16 @@ func (d *Dense) Forward(token, position int) ([]float32, error) {
 		if e != nil {
 			return nil, e
 		}
-		q, e := d.matvec(qn, h)
-		if e != nil {
+		q := d.qScratch
+		if e = d.matvecInto(qn, h, q); e != nil {
 			return nil, e
 		}
-		k, e := d.matvec(kn, h)
-		if e != nil {
+		k := d.kScratch
+		if e = d.matvecInto(kn, h, k); e != nil {
 			return nil, e
 		}
-		v, e := d.matvec(vn, h)
-		if e != nil {
+		v := d.vScratch
+		if e = d.matvecInto(vn, h, v); e != nil {
 			return nil, e
 		}
 		if qnrm, ok := d.GGUF.Tensors[p+"attn_q_norm.weight"]; ok {
@@ -389,11 +461,12 @@ func (d *Dense) Forward(token, position int) ([]float32, error) {
 		if d.SlidingWindow > 0 && position+1 > d.SlidingWindow {
 			start = position + 1 - d.SlidingWindow
 		}
-		att := make([]float32, d.Dim)
+		att := d.attnOutput
+		clear(att)
 		for head := 0; head < d.Heads; head++ {
 			kvh := head / group
 			qhead := q[head*d.HeadDim : (head+1)*d.HeadDim]
-			scores := make([]float64, position+1-start)
+			scores := d.attnScores[:position+1-start]
 			maxScore := math.Inf(-1)
 			for pos := start; pos <= position; pos++ {
 				base := pos*kvWidth + kvh*d.HeadDim
@@ -423,8 +496,8 @@ func (d *Dense) Forward(token, position int) ([]float32, error) {
 		if e != nil {
 			return nil, e
 		}
-		ao, e := d.matvec(on, att)
-		if e != nil {
+		ao := d.attnProjScratch
+		if e = d.matvecInto(on, att, ao); e != nil {
 			return nil, e
 		}
 		for i := range x {
@@ -442,10 +515,11 @@ func (d *Dense) Forward(token, position int) ([]float32, error) {
 		if e != nil {
 			return nil, e
 		}
-		h, e = rms(x, fw, d.Epsilon)
-		if e != nil {
+		copy(pre, x)
+		if e = rmsInPlace(x, fw, d.Epsilon); e != nil {
 			return nil, e
 		}
+		h = x
 		gn, e := d.find(p + "ffn_gate.weight")
 		if e != nil {
 			return nil, e
@@ -458,23 +532,23 @@ func (d *Dense) Forward(token, position int) ([]float32, error) {
 		if e != nil {
 			return nil, e
 		}
-		gate, e := d.matvec(gn, h)
-		if e != nil {
+		gate := d.gateScratch
+		if e = d.matvecInto(gn, h, gate); e != nil {
 			return nil, e
 		}
-		up, e := d.matvec(un, h)
-		if e != nil {
+		up := d.upScratch
+		if e = d.matvecInto(un, h, up); e != nil {
 			return nil, e
 		}
 		for i := range gate {
 			gate[i] = gate[i] * sigmoid(gate[i]) * up[i]
 		}
-		down, e := d.matvec(dn, gate)
-		if e != nil {
+		down := d.downScratch
+		if e = d.matvecInto(dn, gate, down); e != nil {
 			return nil, e
 		}
 		for i := range x {
-			x[i] += down[i]
+			x[i] = pre[i] + down[i]
 		}
 	}
 	outName, e := d.find("output_norm.weight", "norm.weight")
@@ -485,30 +559,20 @@ func (d *Dense) Forward(token, position int) ([]float32, error) {
 	if e != nil {
 		return nil, e
 	}
-	x, e = rms(x, ow, d.Epsilon)
-	if e != nil {
+	if e = rmsInPlace(x, ow, d.Epsilon); e != nil {
 		return nil, e
 	}
 	head, ok := d.GGUF.Tensors["output.weight"]
 	if ok {
 		_ = head
-		logits, err := d.matvec("output.weight", x)
-		if err == nil {
-			d.cacheLen = position + 1
-		}
-		return logits, err
+		return d.matvec("output.weight", x)
 	}
-	logits, err := d.GGUF.MatVec(emb, x, 0)
-	if err == nil {
-		d.cacheLen = position + 1
-	}
-	return logits, err
+	return d.GGUF.MatVec(emb, x, 0)
 }
 
 func (d *Dense) Reset() {
 	// New tokens overwrite their slots before attention reads them. Do not
 	// zero hundreds of MiB of KV cache on every chat turn.
-	d.cacheLen = 0
 }
 
 type scoredIndex struct {
@@ -571,7 +635,27 @@ func sample(logits []float32, history []int, temperature, topP, repetition float
 	if math.IsNaN(temperature) || math.IsInf(temperature, 0) || math.IsNaN(topP) || math.IsInf(topP, 0) || topP <= 0 || topP > 1 || repetition <= 0 || math.IsNaN(repetition) || math.IsInf(repetition, 0) || topK < 0 {
 		return 0, errors.New("invalid sampling parameters")
 	}
+	// Greedy decoding with a neutral repetition penalty is a read-only argmax.
+	// Avoid copying a potentially 250k-element vocabulary and allocating the
+	// per-token history map; this path is shared by Dense, Qwen3.5 and ZAYA.
+	if temperature <= 0 && repetition == 1 {
+		best := -1
+		for i, value := range logits {
+			if math.IsNaN(float64(value)) || math.IsInf(float64(value), 0) {
+				return 0, errors.New("model produced non-finite logits")
+			}
+			if best < 0 || value > logits[best] {
+				best = i
+			}
+		}
+		return best, nil
+	}
 	x := append([]float32(nil), logits...)
+	for _, value := range x {
+		if math.IsNaN(float64(value)) || math.IsInf(float64(value), 0) {
+			return 0, errors.New("model produced non-finite logits")
+		}
+	}
 	seen := map[int]bool{}
 	for _, id := range history {
 		if seen[id] || exempt[id] {
@@ -596,9 +680,6 @@ func sample(logits []float32, history []int, temperature, topP, repetition float
 		return best, nil
 	}
 	for i := range x {
-		if math.IsNaN(float64(x[i])) || math.IsInf(float64(x[i]), 0) {
-			return 0, errors.New("model produced non-finite logits")
-		}
 		x[i] /= float32(temperature)
 	}
 	maxLogit := float32(math.Inf(-1))
@@ -607,57 +688,90 @@ func sample(logits []float32, history []int, temperature, topP, repetition float
 			maxLogit = v
 		}
 	}
-	weights := make([]float64, len(x))
-	var total float64
-	for i, v := range x {
-		weights[i] = math.Exp(float64(v - maxLogit))
-		total += weights[i]
-	}
-	if topK == 0 && topP >= 1 {
-		target := rng.Float64() * total
-		for i, w := range weights {
-			target -= w
-			if target <= 0 {
-				return i, nil
+	// With topK enabled, only the selected candidates participate in the
+	// denominator and draw. Avoid allocating/exp()'ing the entire vocabulary.
+	// Keep the full-vocabulary path unchanged when topK is disabled: top-p
+	// needs the total probability mass, and unrestricted sampling needs all
+	// weights in vocabulary order.
+	if topK == 0 {
+		weights := make([]float64, len(x))
+		var total float64
+		for i, v := range x {
+			weights[i] = math.Exp(float64(v - maxLogit))
+			total += weights[i]
+		}
+		if topP >= 1 {
+			target := rng.Float64() * total
+			for i, w := range weights {
+				target -= w
+				if target <= 0 {
+					return i, nil
+				}
 			}
+			return len(weights) - 1, nil
 		}
-		return len(weights) - 1, nil
-	}
-	k := topK
-	if k == 0 {
-		k = 256
-	}
-	if k > len(x) {
-		k = len(x)
-	}
-	var candidates []scoredIndex
-	for {
-		candidates = topCandidates(x, k)
-		var mass float64
-		for _, c := range candidates {
-			mass += weights[c.index]
-		}
-		if topK > 0 || topP >= 1 || mass/total >= topP || k == len(x) {
-			break
-		}
-		k *= 2
+		k := 256
 		if k > len(x) {
 			k = len(x)
 		}
-	}
-	denominator := total
-	if topK > 0 {
-		denominator = 0
-		for _, c := range candidates {
-			denominator += weights[c.index]
+		var candidates []scoredIndex
+		for {
+			candidates = topCandidates(x, k)
+			var mass float64
+			for _, c := range candidates {
+				mass += weights[c.index]
+			}
+			if mass/total >= topP || k == len(x) {
+				break
+			}
+			k *= 2
+			if k > len(x) {
+				k = len(x)
+			}
 		}
+		limit := len(candidates)
+		if topP < 1 {
+			var cumulative float64
+			limit = 0
+			for limit < len(candidates) {
+				cumulative += weights[candidates[limit].index] / total
+				limit++
+				if cumulative >= topP {
+					break
+				}
+			}
+		}
+		var mass float64
+		for i := 0; i < limit; i++ {
+			mass += weights[candidates[i].index]
+		}
+		target := rng.Float64() * mass
+		for i := 0; i < limit; i++ {
+			target -= weights[candidates[i].index]
+			if target <= 0 {
+				return candidates[i].index, nil
+			}
+		}
+		return candidates[limit-1].index, nil
+	}
+
+	k := topK
+	if k > len(x) {
+		k = len(x)
+	}
+	candidates := topCandidates(x, k)
+	weights := make([]float64, len(candidates))
+	var denominator float64
+	for i, c := range candidates {
+		weights[i] = math.Exp(float64(x[c.index] - maxLogit))
+		denominator += weights[i]
 	}
 	limit := len(candidates)
 	if topP < 1 {
 		var cumulative float64
 		limit = 0
 		for limit < len(candidates) {
-			cumulative += weights[candidates[limit].index] / denominator
+			cumulative += weights[limit] / denominator
 			limit++
 			if cumulative >= topP {
 				break
@@ -666,11 +780,11 @@ func sample(logits []float32, history []int, temperature, topP, repetition float
 	}
 	var mass float64
 	for i := 0; i < limit; i++ {
-		mass += weights[candidates[i].index]
+		mass += weights[i]
 	}
 	target := rng.Float64() * mass
 	for i := 0; i < limit; i++ {
-		target -= weights[candidates[i].index]
+		target -= weights[i]
 		if target <= 0 {
 			return candidates[i].index, nil
 		}

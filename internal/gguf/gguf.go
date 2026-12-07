@@ -10,11 +10,11 @@ import (
 	"io"
 	"math"
 	"os"
-	"runtime"
 	"sort"
 	"strconv"
 	"sync"
 
+	"localai/internal/hwprofile"
 	"localai/internal/nativequant"
 )
 
@@ -42,19 +42,29 @@ type Tensor struct {
 	Bytes  uint64
 }
 
+type matMulRowTask struct {
+	row     int
+	local   int
+	weights []float32
+	done    *sync.WaitGroup
+}
+
 type File struct {
-	Path        string
-	Version     uint32
-	Metadata    map[string]any
-	Tensors     map[string]Tensor
-	Order       []string
-	Alignment   uint64
-	file        *os.File
-	size        int64
-	packedMu    sync.Mutex
-	packed      map[string][]byte
-	packedBytes uint64
-	packedLimit uint64
+	Path         string
+	Version      uint32
+	Metadata     map[string]any
+	Tensors      map[string]Tensor
+	Order        []string
+	Alignment    uint64
+	file         *os.File
+	size         int64
+	mapped       []byte
+	unmap        func() error
+	mapAttempted bool
+	packedMu     sync.Mutex
+	packed       map[string][]byte
+	packedBytes  uint64
+	packedLimit  uint64
 }
 
 func Open(path string) (*File, error) {
@@ -67,13 +77,13 @@ func Open(path string) (*File, error) {
 		f.Close()
 		return nil, err
 	}
-	cacheGB := uint64(8)
+	cacheBytes := hwprofile.RecommendedPackedCacheBytes()
 	if value := os.Getenv("LOCALAI_PACKED_CACHE_GB"); value != "" {
 		if parsed, parseErr := strconv.ParseUint(value, 10, 8); parseErr == nil {
-			cacheGB = parsed
+			cacheBytes = parsed * (1 << 30)
 		}
 	}
-	g := &File{Path: path, file: f, size: st.Size(), Metadata: map[string]any{}, Tensors: map[string]Tensor{}, Alignment: 32, packed: map[string][]byte{}, packedLimit: cacheGB * (1 << 30)}
+	g := &File{Path: path, file: f, size: st.Size(), Metadata: map[string]any{}, Tensors: map[string]Tensor{}, Alignment: 32, packed: map[string][]byte{}, packedLimit: cacheBytes}
 	if err := g.parse(); err != nil {
 		f.Close()
 		return nil, fmt.Errorf("%s: %w", path, err)
@@ -81,23 +91,60 @@ func Open(path string) (*File, error) {
 	return g, nil
 }
 
+// Close releases the file and mmap. The caller must first stop all inference
+// and finish every operation using data returned by ReadTensor or TensorData;
+// those APIs intentionally return zero-copy slices whose lifetime is bounded
+// by the owning File.
 func (g *File) Close() error {
-	if g.file == nil {
+	g.packedMu.Lock()
+	defer g.packedMu.Unlock()
+	if g.file == nil && g.unmap == nil {
 		return nil
 	}
-	err := g.file.Close()
-	g.file = nil
-	g.packedMu.Lock()
+	var unmapErr error
+	if g.unmap != nil {
+		unmapErr = g.unmap()
+		// Never expose a mapping after a close attempt, even if Windows reports
+		// an unmap/handle error. Keep the idempotent cleanup closure for retry.
+		g.mapped = nil
+		if unmapErr == nil {
+			g.unmap = nil
+		}
+	}
 	g.packed = nil
 	g.packedBytes = 0
-	g.packedMu.Unlock()
-	return err
+	var closeErr error
+	if g.file != nil {
+		closeErr = g.file.Close()
+		// os.File.Close invalidates its descriptor even when the underlying
+		// CloseHandle reports an error; retrying Close on the same *os.File is
+		// not valid. Keep only the mmap cleanup closure retryable.
+		g.file = nil
+	}
+	if unmapErr != nil && closeErr != nil {
+		return errors.Join(unmapErr, closeErr)
+	}
+	if unmapErr != nil {
+		return unmapErr
+	}
+	return closeErr
 }
 
 type reader struct {
-	f    *os.File
-	pos  int64
-	size int64
+	f         *os.File
+	pos       int64
+	size      int64
+	allocated uint64
+}
+
+const maxGGUFMetadataAllocation = uint64(128 << 20)
+
+func (r *reader) reserve(n uint64) error {
+	if n > maxGGUFMetadataAllocation-r.allocated {
+		return errors.New("GGUF metadata allocation budget exceeded")
+	}
+	r.allocated += n
+	return nil
 }
 
 func (r *reader) read(n uint64) ([]byte, error) {
@@ -137,6 +184,12 @@ func (r *reader) str() (string, error) {
 	if n > uint64(r.size) {
 		return "", errors.New("invalid GGUF string length")
 	}
+	if n > math.MaxUint64-16 {
+		return "", errors.New("GGUF string allocation overflows")
+	}
+	if e = r.reserve(n + 16); e != nil {
+		return "", e
+	}
 	b, e := r.read(n)
 	return string(b), e
 }
@@ -149,12 +202,46 @@ func (r *reader) value(t uint32) (any, error) {
 		if e != nil {
 			return nil, e
 		}
+		// GGUF metadata arrays contain scalar values; nested arrays are not
+		// part of the format. Reject them before recursive parsing so hostile
+		// metadata cannot exhaust the goroutine stack with deep nesting.
+		if et == arrayType {
+			return nil, errors.New("nested GGUF metadata arrays are unsupported")
+		}
 		n, e := r.u64()
 		if e != nil {
 			return nil, e
 		}
 		if n > 100_000_000 {
 			return nil, errors.New("unreasonable GGUF array length")
+		}
+		if n > 1_000_000 {
+			return nil, errors.New("GGUF metadata array exceeds element limit")
+		}
+		minElementBytes := uint64(0)
+		switch et {
+		case uint8Type, int8Type, boolType:
+			minElementBytes = 1
+		case uint16Type, int16Type:
+			minElementBytes = 2
+		case uint32Type, int32Type, float32Type:
+			minElementBytes = 4
+		case uint64Type, int64Type, float64Type:
+			minElementBytes = 8
+		case stringType:
+			minElementBytes = 8 // string length prefix
+		default:
+			return nil, fmt.Errorf("unsupported GGUF array element type %d", et)
+		}
+		remaining := uint64(r.size - r.pos)
+		if n > remaining/minElementBytes {
+			return nil, errors.New("GGUF metadata array exceeds remaining file data")
+		}
+		if n > math.MaxUint64/16 {
+			return nil, errors.New("GGUF metadata array allocation overflows")
+		}
+		if e = r.reserve(n * 16); e != nil {
+			return nil, e
 		}
 		a := make([]any, int(n))
 		for i := range a {
@@ -247,8 +334,17 @@ func (g *File) parse() error {
 	if e != nil {
 		return e
 	}
-	if nt > 10_000_000 || nk > 1_000_000 {
+	if nt > 100_000 || nk > 1_000_000 {
 		return errors.New("invalid GGUF counts")
+	}
+	if nt > math.MaxUint64/128 || nk > math.MaxUint64/64 {
+		return errors.New("GGUF metadata count allocation overflows")
+	}
+	if e = r.reserve(nt * 128); e != nil {
+		return fmt.Errorf("GGUF tensor table: %w", e)
+	}
+	if e = r.reserve(nk * 64); e != nil {
+		return fmt.Errorf("GGUF metadata table: %w", e)
 	}
 	for i := uint64(0); i < nk; i++ {
 		k, er := r.str()
@@ -320,15 +416,28 @@ func (g *File) parse() error {
 		}
 		infos = append(infos, Tensor{Name: name, Shape: dims, Type: typ, Offset: off})
 	}
-	dataStart := (uint64(r.pos) + g.Alignment - 1) / g.Alignment * g.Alignment
+	position := uint64(r.pos)
+	if position > math.MaxUint64-(g.Alignment-1) {
+		return errors.New("GGUF tensor data alignment overflows")
+	}
+	dataStart := (position + g.Alignment - 1) / g.Alignment * g.Alignment
+	if dataStart > uint64(g.size) {
+		return errors.New("GGUF tensor data starts past end of file")
+	}
 	for _, t := range infos {
+		if t.Offset > math.MaxUint64-dataStart {
+			return fmt.Errorf("tensor %s: data offset overflows", t.Name)
+		}
 		t.Offset += dataStart
+		if t.Offset > uint64(g.size) {
+			return fmt.Errorf("tensor %s starts past end of file", t.Name)
+		}
 		n, known, er := tensorBytes(t)
 		if er != nil {
 			return fmt.Errorf("tensor %s: %w", t.Name, er)
 		}
 		if known {
-			if t.Offset+n > uint64(g.size) {
+			if n > uint64(g.size)-t.Offset {
 				return fmt.Errorf("tensor %s extends past end of file", t.Name)
 			}
 			t.Bytes = n
@@ -403,7 +512,40 @@ func tensorBytes(t Tensor) (uint64, bool, error) {
 	if n%b != 0 {
 		return 0, false, fmt.Errorf("%d elements are not divisible by block size %d", n, b)
 	}
-	return n / b * s, true, nil
+	blocks := n / b
+	if blocks > math.MaxUint64/s {
+		return 0, false, errors.New("tensor byte size overflow")
+	}
+	return blocks * s, true, nil
+}
+
+func (g *File) mappedTensor(t Tensor) ([]byte, bool) {
+	g.packedMu.Lock()
+	defer g.packedMu.Unlock()
+	if g.file == nil {
+		return nil, false
+	}
+	if !g.mapAttempted {
+		g.mapAttempted = true
+		if mapped, unmap, mapErr := mapFile(g.file, g.size); mapErr == nil {
+			g.mapped, g.unmap = mapped, unmap
+		}
+	}
+	if g.mapped == nil {
+		return nil, false
+	}
+	if t.Offset > uint64(math.MaxInt) || t.Bytes > uint64(math.MaxInt) || t.Offset > math.MaxUint64-t.Bytes {
+		return nil, false
+	}
+	endOffset := t.Offset + t.Bytes
+	if endOffset > uint64(len(g.mapped)) {
+		return nil, false
+	}
+	start, end := int(t.Offset), int(endOffset)
+	if start < 0 || end < start || end > len(g.mapped) {
+		return nil, false
+	}
+	return g.mapped[start:end], true
 }
 
 func (g *File) ReadTensor(name string) ([]byte, error) {
@@ -417,7 +559,18 @@ func (g *File) ReadTensor(name string) ([]byte, error) {
 	if t.Bytes > uint64(math.MaxInt) {
 		return nil, errors.New("tensor too large for a single allocation")
 	}
+	if view, ok := g.mappedTensor(t); ok {
+		return view, nil
+	}
 	b := make([]byte, int(t.Bytes))
+	if t.Offset > math.MaxInt64 {
+		return nil, errors.New("tensor offset exceeds file API range")
+	}
+	g.packedMu.Lock()
+	defer g.packedMu.Unlock()
+	if g.file == nil {
+		return nil, errors.New("GGUF file is closed")
+	}
 	n, e := g.file.ReadAt(b, int64(t.Offset))
 	if e != nil && e != io.EOF {
 		return nil, e
@@ -428,9 +581,10 @@ func (g *File) ReadTensor(name string) ([]byte, error) {
 	return b, nil
 }
 
-// TensorData returns a reusable packed tensor buffer when it fits the remaining
-// LOCALAI_PACKED_CACHE_GB budget (8 GiB by default). Oversized/uncacheable
-// tensors return a nil slice so callers can use bounded row chunks instead.
+// TensorData returns a zero-copy read-only view into the mapped GGUF file when
+// the platform supports mapping. The view remains valid only until File.Close;
+// callers must not close the File while using the returned slice. The bounded
+// packed-copy cache remains as a fallback when mapping is unavailable.
 func (g *File) TensorData(name string) ([]byte, error) {
 	t, ok := g.Tensors[name]
 	if !ok {
@@ -439,17 +593,33 @@ func (g *File) TensorData(name string) ([]byte, error) {
 	if t.Bytes == 0 || t.Bytes > uint64(math.MaxInt) {
 		return nil, fmt.Errorf("tensor %q has unsupported size/type", name)
 	}
+	if view, ok := g.mappedTensor(t); ok {
+		return view, nil
+	}
 	g.packedMu.Lock()
 	defer g.packedMu.Unlock()
+	if g.file == nil {
+		return nil, errors.New("GGUF file is closed")
+	}
 	if raw, ok := g.packed[name]; ok {
 		return raw, nil
 	}
-	if t.Bytes > g.packedLimit-g.packedBytes {
+	if g.packedBytes >= g.packedLimit || t.Bytes > g.packedLimit-g.packedBytes {
 		return nil, nil
 	}
-	raw, err := g.ReadTensor(name)
-	if err != nil {
+	// mappedTensor has already attempted mmap and failed. Do not call
+	// ReadTensor here: it calls mappedTensor again and would recursively lock
+	// packedMu on platforms/files where mapping is unavailable.
+	if t.Offset > math.MaxInt64 {
+		return nil, errors.New("tensor offset exceeds file API range")
+	}
+	raw := make([]byte, int(t.Bytes))
+	n, err := g.file.ReadAt(raw, int64(t.Offset))
+	if err != nil && err != io.EOF {
 		return nil, err
+	}
+	if n != len(raw) {
+		return nil, io.ErrUnexpectedEOF
 	}
 	g.packed[name] = raw
 	g.packedBytes += t.Bytes
@@ -463,6 +633,14 @@ func (g *File) ReadAt(name string, offset uint64, dst []byte) error {
 	if t.Bytes == 0 || offset > t.Bytes || uint64(len(dst)) > t.Bytes-offset {
 		return errors.New("tensor read out of bounds")
 	}
+	if t.Offset > math.MaxInt64 || offset > uint64(math.MaxInt64)-t.Offset {
+		return errors.New("tensor absolute read offset overflows")
+	}
+	g.packedMu.Lock()
+	defer g.packedMu.Unlock()
+	if g.file == nil {
+		return errors.New("GGUF file is closed")
+	}
 	n, e := g.file.ReadAt(dst, int64(t.Offset+offset))
 	if e != nil && e != io.EOF {
 		return e
@@ -471,6 +649,94 @@ func (g *File) ReadAt(name string, offset uint64, dst []byte) error {
 		return io.ErrUnexpectedEOF
 	}
 	return nil
+}
+
+// defaultNativeWorkers is the measured policy for small matrices and <=8-thread
+// machines. Large matrices on larger hosts are scaled separately below.
+func defaultNativeWorkers(rows uint64, typ uint32) int {
+	switch {
+	case rows >= 65536 && typ == 14: // Keep Q6_K output heads at six on <=8-thread CPUs.
+		return 6
+	case rows >= 65536 && typ != 8:
+		return 8
+	case typ == 12 && rows >= 4096:
+		return 8
+	case typ == 14 && rows >= 4096:
+		return 7
+	case typ == 8 || typ == 12 || typ == 13 || typ == 14:
+		return 6
+	default:
+		return 4
+	}
+}
+
+// selectNativeWorkers keeps measured policies for <=8 logical CPUs while
+// scaling to the process-visible capacity on larger hosts. Explicit requests
+// remain explicit and are always bounded by the available capacity.
+func selectNativeWorkers(rows uint64, typ uint32, requested, capacity int) int {
+	if capacity < 1 {
+		capacity = 1
+	}
+	workers := requested
+	if workers < 1 {
+		workers = defaultNativeWorkers(rows, typ)
+		// On <=8-thread desktop CPUs, the measured Q4_K/Q5_K mid-sized
+		// projection sweet spot is seven workers. Keep the eight-worker policy
+		// for larger hosts and vocabulary-sized matrices, where extra parallelism
+		// is useful.
+		if capacity <= 8 && (typ == 12 || typ == 13) && rows >= 4096 && rows < 65536 {
+			workers = 7
+		}
+		// Only very large row counts amortize the scheduling cost of a server-sized
+		// worker pool. Small FFN/router projections keep the measured 6-8 worker
+		// policy even when the host exposes dozens of logical CPUs.
+		if capacity > 8 && rows >= 65536 {
+			workers = capacity
+		}
+	}
+	if workers > capacity {
+		workers = capacity
+	}
+	if workers < 1 {
+		return 1
+	}
+	return workers
+}
+
+// nativeDLLUsesScalableWorkerPolicy identifies DLL generations that expose
+// the worker-capacity/topology contract used by selectNativeWorkers.
+func nativeDLLUsesScalableWorkerPolicy(version string) bool {
+	return version == "v6" || version == "v7"
+}
+
+// NativeBatchWorkers selects a conservative worker count for batched MatVec.
+// It deliberately reuses the measured per-matrix policy instead of blindly
+// fanning every prefill projection out to all 64/80+ logical CPUs. Large output
+// matrices may use the full topology; smaller projections stay at their tuned
+// default unless LOCALAI_CPU_THREADS explicitly overrides it.
+func NativeBatchWorkers(rows uint64, typ uint32, requested int) int {
+	capacity := min(nativequant.NativeMaxThreads(), hwprofile.WorkerLimit())
+	if capacity < 1 {
+		capacity = 1
+	}
+	if requested < 1 && os.Getenv("LOCALAI_CPU_THREADS") != "" {
+		requested = nativequant.NativeWorkers(0)
+	}
+	// MatVecManyInto applies the final DLL/CPU clamp itself. Avoid calling
+	// NativeWorkers here as that would repeat the topology probe for every
+	// projection in a long prefill.
+	return selectNativeWorkers(rows, typ, requested, capacity)
+}
+
+func checkedIntProduct(a, b int) (int, error) {
+	if a < 0 || b < 0 {
+		return 0, errors.New("negative size")
+	}
+	maxInt := int(^uint(0) >> 1)
+	if a != 0 && b > maxInt/a {
+		return 0, errors.New("size multiplication overflows int")
+	}
+	return a * b, nil
 }
 
 // MatVec computes W*x for a GGUF matrix stored as [out,in]. It keeps packed
@@ -484,131 +750,187 @@ func (g *File) MatVec(name string, x []float32, workers int) ([]float32, error) 
 	if len(t.Shape) != 2 {
 		return nil, fmt.Errorf("%s: MatVec requires a 2-D tensor", name)
 	}
+	if t.Shape[0] > uint64(int(^uint(0)>>1)) {
+		return nil, fmt.Errorf("%s: output row count exceeds platform int", name)
+	}
+	if uint64(len(x)) != t.Shape[1] {
+		return nil, fmt.Errorf("%s: expected vector length %d, got %d", name, t.Shape[1], len(x))
+	}
+	out := make([]float32, int(t.Shape[0]))
+	if err := g.MatVecInto(name, x, workers, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// MatVecInto computes W*x into caller-owned dst. dst must have exactly one
+// element per output row and must not overlap x. The destination is fully
+// overwritten on success, allowing model-owned projection scratch to avoid a
+// fresh output allocation for every transformer layer/token.
+func (g *File) MatVecInto(name string, x []float32, workers int, dst []float32) error {
+	t, ok := g.Tensors[name]
+	if !ok {
+		return fmt.Errorf("unknown tensor %q", name)
+	}
+	if len(t.Shape) != 2 {
+		return fmt.Errorf("%s: MatVec requires a 2-D tensor", name)
+	}
 	rows, cols := t.Shape[0], t.Shape[1]
+	if uint64(len(dst)) != rows {
+		return fmt.Errorf("%s: expected destination length %d, got %d", name, rows, len(dst))
+	}
 	if uint64(len(x)) != cols {
-		return nil, fmt.Errorf("%s: expected vector length %d, got %d", name, cols, len(x))
+		return fmt.Errorf("%s: expected vector length %d, got %d", name, cols, len(x))
 	}
 	block, bpb, err := blockLayout(t.Type)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if cols%block != 0 {
-		return nil, fmt.Errorf("%s: row length is not quantization-block aligned", name)
+		return fmt.Errorf("%s: row length is not quantization-block aligned", name)
 	}
 	rowBytes := cols / block * bpb
+	if rowBytes > uint64(int(^uint(0)>>1)) {
+		return errors.New("packed row size exceeds platform int")
+	}
+	// TensorData returns a mapped view when possible, independently of whether
+	// the native DLL supports this CPU. Keep the packed bytes quantized; the Go
+	// fallback below decodes only bounded row chunks.
+	raw, err := g.TensorData(name)
+	if err != nil {
+		return err
+	}
 	// Reuse the project's existing MSVC AVX2/FMA kernels when their DLL is
 	// available. Read bounded row chunks so even a very large output head does
 	// not need to be copied into a second full-size allocation.
 	if t.Type == 2 || t.Type == 8 || t.Type == 12 || t.Type == 13 || t.Type == 14 {
-		if workers < 1 {
-			// Match the Python engine's measured per-format decode policy. The
-			// native DLL uses shared worker scheduling; passing a different worker
-			// count can change both throughput and numerical behavior.
-			switch {
-			case rows >= 65536 && t.Type != 8:
-				workers = 8
-			case t.Type == 12 && rows >= 4096:
-				workers = 8
-			case t.Type == 14 && rows >= 4096:
-				workers = 7
-			case t.Type == 8 || t.Type == 12 || t.Type == 13 || t.Type == 14:
-				workers = 6
-			default:
-				workers = 4
+		requestedWorkers := workers
+		if version := nativequant.NativeDLLVersion(); version == "v6" || version == "v7" {
+			capacity := nativequant.NativeWorkers(0)
+			workers = selectNativeWorkers(rows, t.Type, requestedWorkers, capacity)
+			workers = nativequant.NativeWorkers(workers)
+		} else {
+			if workers < 1 {
+				workers = defaultNativeWorkers(rows, t.Type)
 			}
+			workers = min(workers, hwprofile.WorkerLimit())
 		}
 		// The Python reference passes a zero-copy mmap view to the native kernel.
 		// Do the same here: one DLL call per complete matrix, not 2k-row chunks.
 		// This avoids repeated worker-pool setup and preserves the same AVX2 path.
-		if raw, err := g.TensorData(name); err != nil {
-			return nil, err
-		} else if len(raw) > 0 {
-			if result, ok, err := nativequant.MatVec(raw, x, int(rows), int(cols), t.Type, workers); err != nil {
-				return nil, err
-			} else if ok {
-				return result, nil
+		if len(raw) > 0 {
+			if used, err := nativequant.MatVecInto(raw, x, dst, int(rows), int(cols), t.Type, workers); err != nil {
+				return err
+			} else if used {
+				return nil
 			}
 		}
-		const nativeChunkRows = uint64(2048)
-		nativeOut := make([]float32, int(rows))
-		usedNative := true
-		for first := uint64(0); first < rows; first += nativeChunkRows {
-			count := nativeChunkRows
-			if first+count > rows {
-				count = rows - first
+		// If the complete tensor did not fit the packed cache and mmap is
+		// unavailable, retain the bounded native path only when the DLL loaded.
+		// On CPUs without AVX2/FMA, skip thousands of futile native calls and
+		// proceed directly to the sequential portable fallback.
+		if len(raw) == 0 && nativequant.NativeDLLVersion() != "unavailable" {
+			const nativeChunkRows = uint64(2048)
+			usedNative := true
+			for first := uint64(0); first < rows; first += nativeChunkRows {
+				count := min(nativeChunkRows, rows-first)
+				chunkBytes, sizeErr := checkedIntProduct(int(count), int(rowBytes))
+				if sizeErr != nil {
+					return sizeErr
+				}
+				chunk := make([]byte, chunkBytes)
+				if err := g.ReadAt(name, first*rowBytes, chunk); err != nil {
+					return err
+				}
+				used, err := nativequant.MatVecInto(chunk, x, dst[int(first):int(first+count)], int(count), int(cols), t.Type, workers)
+				if err != nil {
+					return err
+				}
+				if !used {
+					usedNative = false
+					break
+				}
 			}
-			raw := make([]byte, int(count*rowBytes))
-			if err := g.ReadAt(name, first*rowBytes, raw); err != nil {
-				return nil, err
+			if usedNative {
+				return nil
 			}
-			part, ok, err := nativequant.MatVec(raw, x, int(count), int(cols), t.Type, workers)
-			if err != nil {
-				return nil, err
-			}
-			if !ok {
-				usedNative = false
-				break
-			}
-			copy(nativeOut[int(first):int(first+count)], part)
-		}
-		if usedNative {
-			return nativeOut, nil
 		}
 	}
+	// Portable fallback reads/dequantizes bounded sequential chunks. A mapped
+	// tensor is sliced directly, avoiding both file I/O and per-16-row HDD seeks.
+	const fallbackChunkRows = 128
 	if workers < 1 {
-		workers = runtime.GOMAXPROCS(0)
+		workers = hwprofile.WorkerLimit()
+	} else {
+		workers = min(workers, hwprofile.WorkerLimit())
 	}
-	if workers > int(rows) {
-		workers = int(rows)
-	}
+	workers = min(workers, int(rows))
 	if workers < 1 {
 		workers = 1
 	}
-	out := make([]float32, int(rows))
-	const rowsPerTask = uint64(16)
-	tasks := make(chan uint64, workers*2)
-	var wg sync.WaitGroup
-	var firstErr error
-	var errOnce sync.Once
-	for w := 0; w < workers; w++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for first := range tasks {
-				count := rowsPerTask
-				if first+count > rows {
-					count = rows - first
+	fallbackTasks := make(chan matMulRowTask, workers*2)
+	var fallbackWG sync.WaitGroup
+	for worker := 0; worker < workers; worker++ {
+		fallbackWG.Add(1)
+		go func(worker int) {
+			defer fallbackWG.Done()
+			defer hwprofile.PinWorker(worker)()
+			for task := range fallbackTasks {
+				base := task.local * int(cols)
+				var sum float32
+				for c, value := range x {
+					sum += task.weights[base+c] * value
 				}
-				raw := make([]byte, int(count*rowBytes))
-				if e := g.ReadAt(name, first*rowBytes, raw); e != nil {
-					errOnce.Do(func() { firstErr = e })
-					continue
-				}
-				weights, e := Dequantize(raw, t.Type, int(count*cols))
-				if e != nil {
-					errOnce.Do(func() { firstErr = e })
-					continue
-				}
-				for r := uint64(0); r < count; r++ {
-					var sum float32
-					base := int(r * cols)
-					for c, v := range x {
-						sum += weights[base+c] * v
-					}
-					out[int(first+r)] = sum
-				}
+				dst[task.row] = sum
+				task.done.Done()
 			}
-		}()
+		}(worker)
 	}
-	for first := uint64(0); first < rows; first += rowsPerTask {
-		tasks <- first
+	defer func() {
+		close(fallbackTasks)
+		fallbackWG.Wait()
+	}()
+	maxFallbackRows := min(uint64(fallbackChunkRows), rows)
+	maxFallbackElements, sizeErr := checkedIntProduct(int(maxFallbackRows), int(cols))
+	if sizeErr != nil {
+		return sizeErr
 	}
-	close(tasks)
-	wg.Wait()
-	if firstErr != nil {
-		return nil, firstErr
+	// Reuse one bounded dequantization buffer across sequential chunks. Workers
+	// finish each chunk before it is reused, so this is safe without copying or
+	// changing the portable dot-product order.
+	weightsScratch := make([]float32, maxFallbackElements)
+	for first := uint64(0); first < rows; first += fallbackChunkRows {
+		count := min(fallbackChunkRows, rows-first)
+		chunkBytes, sizeErr := checkedIntProduct(int(count), int(rowBytes))
+		if sizeErr != nil {
+			return sizeErr
+		}
+		chunk := raw
+		if len(raw) > 0 {
+			start := int(first * rowBytes)
+			chunk = raw[start : start+chunkBytes]
+		} else {
+			chunk = make([]byte, chunkBytes)
+			if err := g.ReadAt(name, first*rowBytes, chunk); err != nil {
+				return err
+			}
+		}
+		elements, sizeErr := checkedIntProduct(int(count), int(cols))
+		if sizeErr != nil {
+			return sizeErr
+		}
+		weights := weightsScratch[:elements]
+		if err := DequantizeInto(chunk, t.Type, weights); err != nil {
+			return err
+		}
+		var chunkDone sync.WaitGroup
+		chunkDone.Add(int(count))
+		for r := 0; r < int(count); r++ {
+			fallbackTasks <- matMulRowTask{row: int(first) + r, local: r, weights: weights, done: &chunkDone}
+		}
+		chunkDone.Wait()
 	}
-	return out, nil
+	return nil
 }
 
 // MatMul computes W*X where W is a GGUF [out,in] matrix and X is a row-major
@@ -620,16 +942,26 @@ func (g *File) MatMul(name string, vectors [][]float32, workers int) ([][]float3
 	if !ok {
 		return nil, fmt.Errorf("unknown tensor %q", name)
 	}
-	if len(t.Shape) != 2 || len(vectors) == 0 {
+	if len(t.Shape) != 2 || len(vectors) == 0 || t.Shape[0] == 0 || t.Shape[1] == 0 {
 		return nil, fmt.Errorf("%s: MatMul requires a 2-D tensor and at least one vector", name)
 	}
+	maxInt := int(^uint(0) >> 1)
+	if t.Shape[0] > uint64(maxInt) || t.Shape[1] > uint64(maxInt) {
+		return nil, fmt.Errorf("%s: matrix dimensions exceed platform int", name)
+	}
 	rows, cols := int(t.Shape[0]), int(t.Shape[1])
-	flat := make([]float32, len(vectors)*cols)
+	inputCount, err := checkedIntProduct(len(vectors), cols)
+	if err != nil {
+		return nil, fmt.Errorf("%s: flattened input size: %w", name, err)
+	}
+	outputCount, err := checkedIntProduct(len(vectors), rows)
+	if err != nil {
+		return nil, fmt.Errorf("%s: flattened output size: %w", name, err)
+	}
 	for i, v := range vectors {
 		if len(v) != cols {
 			return nil, fmt.Errorf("%s: vector %d has width %d, expected %d", name, i, len(v), cols)
 		}
-		copy(flat[i*cols:], v)
 	}
 	block, bpb, err := blockLayout(t.Type)
 	if err != nil {
@@ -638,68 +970,273 @@ func (g *File) MatMul(name string, vectors [][]float32, workers int) ([][]float3
 	if uint64(cols)%block != 0 {
 		return nil, fmt.Errorf("%s: row length is not quantization-block aligned", name)
 	}
-	rowBytes := cols / int(block) * int(bpb)
-	out := make([][]float32, len(vectors))
-	for i := range out {
-		out[i] = make([]float32, rows)
+	rowBytes, err := checkedIntProduct(cols/int(block), int(bpb))
+	if err != nil {
+		return nil, fmt.Errorf("%s: packed row size: %w", name, err)
 	}
-	if workers < 1 {
-		switch {
-		case rows >= 65536 && t.Type != 8:
-			workers = 8
-		case t.Type == 12 && rows >= 4096:
-			workers = 8
-		case t.Type == 14 && rows >= 4096:
-			workers = 7
-		case t.Type == 8 || t.Type == 12 || t.Type == 13 || t.Type == 14:
-			workers = 6
-		default:
-			workers = 4
+	if _, err = checkedIntProduct(rows, rowBytes); err != nil {
+		return nil, fmt.Errorf("%s: packed matrix size: %w", name, err)
+	}
+	flat := make([]float32, inputCount)
+	for i, v := range vectors {
+		copy(flat[i*cols:], v)
+	}
+	requestedWorkers := workers
+	if nativeDLLUsesScalableWorkerPolicy(nativequant.NativeDLLVersion()) {
+		capacity := nativequant.NativeWorkers(0)
+		workers = selectNativeWorkers(uint64(rows), t.Type, requestedWorkers, capacity)
+		workers = nativequant.NativeWorkers(workers)
+	} else {
+		if workers < 1 {
+			workers = defaultNativeWorkers(uint64(rows), t.Type)
 		}
+		workers = min(workers, hwprofile.WorkerLimit())
 	}
-	if raw, err := g.TensorData(name); err != nil {
+	workers = min(workers, rows)
+	raw, err := g.TensorData(name)
+	if err != nil {
 		return nil, err
-	} else if len(raw) > 0 {
+	}
+	if len(raw) > 0 {
 		if part, used, err := nativequant.MatMul(raw, flat, rows, cols, len(vectors), t.Type, workers); err != nil {
 			return nil, err
 		} else if used {
+			out := make([][]float32, len(vectors))
 			for token := range out {
-				copy(out[token], part[token*rows:(token+1)*rows])
+				start := token * rows
+				out[token] = part[start : start+rows : start+rows]
 			}
 			return out, nil
 		}
 	}
+	flatOut := make([]float32, outputCount)
+	out := make([][]float32, len(vectors))
+	for token := range out {
+		start := token * rows
+		out[token] = flatOut[start : start+rows : start+rows]
+	}
 	const chunkRows = 1024
+	nativeAvailable := nativequant.NativeDLLVersion() != "unavailable"
+	var fallbackTasks chan matMulRowTask
+	var fallbackWG sync.WaitGroup
+	defer func() {
+		if fallbackTasks != nil {
+			close(fallbackTasks)
+			fallbackWG.Wait()
+		}
+	}()
 	for first := 0; first < rows; first += chunkRows {
 		count := min(chunkRows, rows-first)
-		raw := make([]byte, count*rowBytes)
-		if err := g.ReadAt(name, uint64(first*rowBytes), raw); err != nil {
-			return nil, err
+		chunkBytes, sizeErr := checkedIntProduct(count, rowBytes)
+		if sizeErr != nil {
+			return nil, sizeErr
 		}
-		part, used, err := nativequant.MatMul(raw, flat, count, cols, len(vectors), t.Type, workers)
-		if err != nil {
-			return nil, err
-		}
-		if used {
-			for token := range out {
-				copy(out[token][first:first+count], part[token*count:(token+1)*count])
+		chunk := raw
+		if len(raw) > 0 {
+			start := first * rowBytes
+			chunk = raw[start : start+chunkBytes]
+		} else {
+			chunk = make([]byte, chunkBytes)
+			if err := g.ReadAt(name, uint64(first*rowBytes), chunk); err != nil {
+				return nil, err
 			}
-			continue
 		}
-		weights, err := Dequantize(raw, t.Type, count*cols)
-		if err != nil {
-			return nil, err
-		}
-		for token, vector := range vectors {
-			for r := 0; r < count; r++ {
-				var sum float32
-				base := r * cols
-				for c, value := range vector {
-					sum += weights[base+c] * value
+		if nativeAvailable {
+			part, used, err := nativequant.MatMul(chunk, flat, count, cols, len(vectors), t.Type, workers)
+			if err != nil {
+				return nil, err
+			}
+			if used {
+				for token := range out {
+					copy(out[token][first:first+count], part[token*count:(token+1)*count])
 				}
-				out[token][first+r] = sum
+				continue
 			}
 		}
+		elements, err := checkedIntProduct(count, cols)
+		if err != nil {
+			return nil, err
+		}
+		weights, err := Dequantize(chunk, t.Type, elements)
+		if err != nil {
+			return nil, err
+		}
+		if fallbackTasks == nil {
+			fallbackTasks = make(chan matMulRowTask, workers*2)
+			for worker := 0; worker < workers; worker++ {
+				fallbackWG.Add(1)
+				go func(worker int) {
+					defer fallbackWG.Done()
+					defer hwprofile.PinWorker(worker)()
+					for task := range fallbackTasks {
+						base := task.local * cols
+						for token, vector := range vectors {
+							var sum float32
+							for c, value := range vector {
+								sum += task.weights[base+c] * value
+							}
+							out[token][task.row] = sum
+						}
+						task.done.Done()
+					}
+				}(worker)
+			}
+		}
+		var chunkDone sync.WaitGroup
+		chunkDone.Add(count)
+		for r := 0; r < count; r++ {
+			fallbackTasks <- matMulRowTask{row: first + r, local: r, weights: weights, done: &chunkDone}
+		}
+		chunkDone.Wait()
 	}
 	return out, nil
+}
+
+// MatMulInto computes W*X into caller-owned row-major dst. inputScratch is used
+// to flatten vectors for the native ABI; nativeScratch is the native [rows,
+// tokens] output buffer. All three scratch/destination buffers must be distinct
+// and remain owned by the caller for the duration of the call.
+func (g *File) MatMulInto(name string, vectors [][]float32, workers int, inputScratch, nativeScratch, dst []float32) error {
+	t, ok := g.Tensors[name]
+	if !ok {
+		return fmt.Errorf("unknown tensor %q", name)
+	}
+	if len(t.Shape) != 2 || len(vectors) == 0 || t.Shape[0] == 0 || t.Shape[1] == 0 {
+		return fmt.Errorf("%s: MatMulInto requires a 2-D tensor and at least one vector", name)
+	}
+	maxInt := int(^uint(0) >> 1)
+	if t.Shape[0] > uint64(maxInt) || t.Shape[1] > uint64(maxInt) {
+		return fmt.Errorf("%s: matrix dimensions exceed platform int", name)
+	}
+	rows, cols, tokens := int(t.Shape[0]), int(t.Shape[1]), len(vectors)
+	inputCount, err := checkedIntProduct(tokens, cols)
+	if err != nil {
+		return fmt.Errorf("%s: flattened input size: %w", name, err)
+	}
+	outputCount, err := checkedIntProduct(tokens, rows)
+	if err != nil {
+		return fmt.Errorf("%s: flattened output size: %w", name, err)
+	}
+	if len(inputScratch) < inputCount || len(dst) < outputCount {
+		return fmt.Errorf("%s: MatMulInto scratch too small: input=%d/%d dst=%d/%d", name, len(inputScratch), inputCount, len(dst), outputCount)
+	}
+	flat, out := inputScratch[:inputCount], dst[:outputCount]
+	for i, vector := range vectors {
+		if len(vector) != cols {
+			return fmt.Errorf("%s: vector %d has width %d, expected %d", name, i, len(vector), cols)
+		}
+		copy(flat[i*cols:], vector)
+	}
+	block, bpb, err := blockLayout(t.Type)
+	if err != nil {
+		return err
+	}
+	if uint64(cols)%block != 0 {
+		return fmt.Errorf("%s: row length is not quantization-block aligned", name)
+	}
+	rowBytes, err := checkedIntProduct(cols/int(block), int(bpb))
+	if err != nil {
+		return fmt.Errorf("%s: packed row size: %w", name, err)
+	}
+	if _, err = checkedIntProduct(rows, rowBytes); err != nil {
+		return fmt.Errorf("%s: packed matrix size: %w", name, err)
+	}
+	requestedWorkers := workers
+	if nativeDLLUsesScalableWorkerPolicy(nativequant.NativeDLLVersion()) {
+		capacity := nativequant.NativeWorkers(0)
+		workers = selectNativeWorkers(uint64(rows), t.Type, requestedWorkers, capacity)
+		workers = nativequant.NativeWorkers(workers)
+	} else {
+		if workers < 1 {
+			workers = defaultNativeWorkers(uint64(rows), t.Type)
+		}
+		workers = min(workers, hwprofile.WorkerLimit())
+	}
+	workers = max(1, min(workers, rows))
+	raw, err := g.TensorData(name)
+	if err != nil {
+		return err
+	}
+	if len(raw) > 0 && len(nativeScratch) >= outputCount {
+		if used, callErr := nativequant.MatMulInto(raw, flat, rows, cols, tokens, t.Type, workers, nativeScratch[:outputCount], out); callErr != nil {
+			return callErr
+		} else if used {
+			return nil
+		}
+	}
+	const chunkRows = 1024
+	nativeAvailable := nativequant.NativeDLLVersion() != "unavailable"
+	var fallbackTasks chan matMulRowTask
+	var fallbackWG sync.WaitGroup
+	defer func() {
+		if fallbackTasks != nil {
+			close(fallbackTasks)
+			fallbackWG.Wait()
+		}
+	}()
+	for first := 0; first < rows; first += chunkRows {
+		count := min(chunkRows, rows-first)
+		chunkBytes, sizeErr := checkedIntProduct(count, rowBytes)
+		if sizeErr != nil {
+			return sizeErr
+		}
+		chunk := raw
+		if len(raw) > 0 {
+			start := first * rowBytes
+			chunk = raw[start : start+chunkBytes]
+		} else {
+			chunk = make([]byte, chunkBytes)
+			if err := g.ReadAt(name, uint64(first*rowBytes), chunk); err != nil {
+				return err
+			}
+		}
+		if nativeAvailable {
+			part, used, callErr := nativequant.MatMul(chunk, flat, count, cols, tokens, t.Type, workers)
+			if callErr != nil {
+				return callErr
+			}
+			if used {
+				for token := 0; token < tokens; token++ {
+					copy(out[token*rows+first:token*rows+first+count], part[token*count:(token+1)*count])
+				}
+				continue
+			}
+		}
+		elements, sizeErr := checkedIntProduct(count, cols)
+		if sizeErr != nil {
+			return sizeErr
+		}
+		weights, dequantErr := Dequantize(chunk, t.Type, elements)
+		if dequantErr != nil {
+			return dequantErr
+		}
+		if fallbackTasks == nil {
+			fallbackTasks = make(chan matMulRowTask, workers*2)
+			for worker := 0; worker < workers; worker++ {
+				fallbackWG.Add(1)
+				go func(worker int) {
+					defer fallbackWG.Done()
+					defer hwprofile.PinWorker(worker)()
+					for task := range fallbackTasks {
+						base := task.local * cols
+						for token := 0; token < tokens; token++ {
+							var sum float32
+							for col := 0; col < cols; col++ {
+								sum += task.weights[base+col] * flat[token*cols+col]
+							}
+							out[token*rows+task.row] = sum
+						}
+						task.done.Done()
+					}
+				}(worker)
+			}
+		}
+		var chunkDone sync.WaitGroup
+		chunkDone.Add(count)
+		for row := 0; row < count; row++ {
+			fallbackTasks <- matMulRowTask{row: first + row, local: row, weights: weights, done: &chunkDone}
+		}
+		chunkDone.Wait()
+	}
+	return nil
 }

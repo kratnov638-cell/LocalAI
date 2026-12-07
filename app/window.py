@@ -1,4 +1,4 @@
-﻿"""PySide6 chat UI for the in-repository NumPy inference engine."""
+﻿"""PySide6 chat UI backed by the Go text engine and image-generation service."""
 import logging
 import re
 import threading
@@ -517,7 +517,7 @@ class MainWindow(QMainWindow):
         self.temperature.valueChanged.connect(lambda _value: setattr(self, '_temperature_user_set', True))
         self.top_p.valueChanged.connect(lambda _value: setattr(self, '_top_p_user_set', True))
         self.max_new = QSpinBox()
-        self.max_new.setRange(1, 4096); self.max_new.setValue(256)
+        self.max_new.setRange(1, 4096); self.max_new.setValue(512)
         self.temperature_label = QLabel('Temperature'); settings.addWidget(self.temperature_label); settings.addWidget(self.temperature)
         self.top_p_label = QLabel('Top-p'); settings.addWidget(self.top_p_label); settings.addWidget(self.top_p)
         self.max_new_label = QLabel('Max new tokens'); settings.addWidget(self.max_new_label); settings.addWidget(self.max_new)
@@ -615,6 +615,8 @@ class MainWindow(QMainWindow):
 
     def apply_language(self):
         en = self.language == 'en'
+        if hasattr(self, 'image_page'):
+            self.image_page.set_language(self.language)
         self.menu_button.setToolTip('Menu' if en else 'Меню')
         self.settings_menu.setTitle('Settings' if en else 'Настройки')
         self.language_menu.setTitle('Language' if en else 'Язык')

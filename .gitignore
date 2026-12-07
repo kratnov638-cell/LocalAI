@@ -11,3 +11,6 @@ models/*
 !models/.gitkeep
 generated_images/
 build/
+.build/
+artifacts/
+.agent-notes/

@@ -1,0 +1,11 @@
+# Build environment lock for the first verified Windows x64 pipeline.
+# When runtime dependencies change, update these exact versions deliberately.
+-r requirements.txt
+
+# Tested Python 3.13 toolchain and transitive dependencies.
+PySide6-Essentials==6.12.0
+Pillow==13.0.0
+Nuitka==2.8.10
+ordered-set==4.1.0
+shiboken6==6.12.0
+zstandard==0.25.0

@@ -1,10 +1,12 @@
 import json
 import io
+import inspect
 import os
 import queue
 import subprocess
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -74,6 +76,36 @@ class FakeProcess:
         self.returncode = -1
 
 
+class NoCloseAckStdin(FakeStdin):
+    def write(self, raw):
+        req = json.loads(raw)
+        if req["op"] == "close":
+            self.operations.append("close")
+            return len(raw)
+        return super().write(raw)
+
+
+class NoCloseAckProcess(FakeProcess):
+    def __init__(self):
+        super().__init__()
+        self.stdin = NoCloseAckStdin(self.messages)
+
+
+class HangingNoCloseAckProcess(NoCloseAckProcess):
+    def __init__(self):
+        super().__init__()
+        self.terminate_called = False
+
+    def wait(self, timeout=None):
+        if self.returncode is None:
+            raise subprocess.TimeoutExpired("localai-engine", timeout)
+        return self.returncode
+
+    def terminate(self):
+        self.terminate_called = True
+        self.returncode = -1
+
+
 class StartupFailureProcess:
     def __init__(self):
         self.messages = queue.Queue()
@@ -95,6 +127,9 @@ class StartupFailureProcess:
 
 
 class GoBridgeTests(unittest.TestCase):
+    def test_default_max_new_tokens_is_512(self):
+        self.assertEqual(inspect.signature(GoModelProxy.generate).parameters["max_new"].default, 512)
+
     @unittest.skipUnless((Path(__file__).resolve().parents[1] / 'build' / ('localai-engine.exe' if os.name == 'nt' else 'localai-engine')).is_file(),
                          'build the Go engine to run the Qt worker integration test')
     def test_existing_generation_worker_runs_through_mandatory_go_session(self):
@@ -164,6 +199,21 @@ class GoBridgeTests(unittest.TestCase):
             model.close()
             self.assertEqual(process.returncode, 0)
             self.assertEqual(process.stdin.operations, ["tokenize", "generate", "close"])
+
+    def test_close_does_not_wait_forever_for_missing_ack(self):
+        process = HangingNoCloseAckProcess()
+        with patch("engine.go_bridge.subprocess.Popen", return_value=process):
+            with patch("engine.go_bridge.CLOSE_ACK_TIMEOUT", 0.02):
+                with patch("engine.go_bridge.PROCESS_EXIT_TIMEOUT", 0.02):
+                    model = GoModelProxy("model.gguf", "localai-engine.exe")
+                    started = time.monotonic()
+                    model.close()
+                    elapsed = time.monotonic() - started
+        self.assertTrue(model._closed)
+        self.assertLess(elapsed, 1.0)
+        self.assertEqual(process.stdin.operations, ["close"])
+        self.assertTrue(process.terminate_called)
+        model.close()  # idempotent after the process has been reaped
 
     def test_startup_failure_includes_stderr_and_reaps_process(self):
         process = StartupFailureProcess()
