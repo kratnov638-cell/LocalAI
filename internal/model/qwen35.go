@@ -63,6 +63,11 @@ type Qwen35 struct {
 	ssmPool                                            *qwen35SSMHeadPool
 	attnWorkers                                        int
 	attnScoreScratch                                   []float64
+	sampleScratch                                      samplerScratch
+	cachedIDs                                          []int
+	ckptIDs                                            []int
+	ckptConv                                           map[int][]float32
+	ckptRecurrent                                      map[int][]float32
 }
 
 // Qwen35ProjectionStat is an opt-in decode diagnostic. It measures synchronous
@@ -729,17 +734,32 @@ func (d *Qwen35) normBatchInto(xs [][]float32, w []float32, dst [][]float32) err
 }
 
 func (d *Qwen35) linearAttentionSequence(xs [][]float32, layer int, ctx context.Context, scratch *qwen35SequenceScratch) ([][]float32, error) {
+	return d.linearAttentionSequenceMode(xs, layer, ctx, scratch, false, false)
+}
+
+func (d *Qwen35) linearAttentionSequenceMode(xs [][]float32, layer int, ctx context.Context, scratch *qwen35SequenceScratch, onlyLastOutput, stateOnly bool) ([][]float32, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	if len(xs) <= 1 && !stateOnly {
+		onlyLastOutput = false
+	}
+	lastIdx := len(xs) - 1
 	p := d.layerPrefixes[layer]
 	qkvAll, err := d.matBatch(p+"attn_qkv.weight", xs, scratch, 0)
 	if err != nil {
 		return nil, err
 	}
-	zAll, err := d.matBatch(p+"attn_gate.weight", xs, scratch, 1)
-	if err != nil {
-		return nil, err
+	var zAll [][]float32
+	if !stateOnly {
+		gateInputs := xs
+		if onlyLastOutput {
+			gateInputs = xs[lastIdx : lastIdx+1]
+		}
+		zAll, err = d.matBatch(p+"attn_gate.weight", gateInputs, scratch, 1)
+		if err != nil {
+			return nil, err
+		}
 	}
 	betaAll, err := d.matBatch(p+"ssm_beta.weight", xs, scratch, 2)
 	if err != nil {
@@ -765,7 +785,14 @@ func (d *Qwen35) linearAttentionSequence(xs [][]float32, layer int, ctx context.
 			return nil, ctx.Err()
 		default:
 		}
-		if len(qkvAll[token]) != convWidth || len(zAll[token]) != valueWidth || len(betaAll[token]) != d.ValueHeads || len(alphaAll[token]) != d.ValueHeads {
+		zCheck := valueWidth
+		if !stateOnly {
+			zCheck = len(zAll[0])
+			if !onlyLastOutput {
+				zCheck = len(zAll[token])
+			}
+		}
+		if len(qkvAll[token]) != convWidth || zCheck != valueWidth || len(betaAll[token]) != d.ValueHeads || len(alphaAll[token]) != d.ValueHeads {
 			return nil, fmt.Errorf("%sprojection widths do not match Gated DeltaNet metadata", p)
 		}
 		mixed := qwen35ScratchRow(scratch.mixed, token, convWidth)
@@ -791,9 +818,12 @@ func (d *Qwen35) linearAttentionSequence(xs [][]float32, layer int, ctx context.
 			return nil, err
 		}
 	}
-	normW, err := d.weight(p + "ssm_norm.weight")
-	if err != nil {
-		return nil, err
+	var normW []float32
+	if !stateOnly {
+		normW, err = d.weight(p + "ssm_norm.weight")
+		if err != nil {
+			return nil, err
+		}
 	}
 	reordered := true
 	if b, ok := d.GGUF.Metadata["qwen35.ssm.v_head_reordered"].(bool); ok {
@@ -804,7 +834,14 @@ func (d *Qwen35) linearAttentionSequence(xs [][]float32, layer int, ctx context.
 	}
 	recurrent := d.recurrent[layer]
 	coreStorage := scratch.core
-	coreAll := make([][]float32, len(xs))
+	var coreAll [][]float32
+	if !stateOnly {
+		outCount := len(xs)
+		if onlyLastOutput {
+			outCount = 1
+		}
+		coreAll = make([][]float32, outCount)
+	}
 	qv, kv := scratch.q, scratch.k
 	beta, decay := scratch.beta, scratch.decay
 	predicted, delta := scratch.predicted, scratch.delta
@@ -854,36 +891,21 @@ func (d *Qwen35) linearAttentionSequence(xs [][]float32, layer int, ctx context.
 				predicted, delta, d.ValueHeads, 0, d.ValueHeads, d.KeyDim, d.ValueDim); err != nil {
 				return nil, fmt.Errorf("native SSM prefill layer %d token %d: %w", layer, token, err)
 			}
+		} else if d.ssmWorkers > 1 && d.ssmPool != nil {
+			d.ssmPool.run(d, recurrent, qv, kv, v, beta, decay, core)
 		} else {
-			for h := 0; h < d.ValueHeads; h++ {
-				base := h * d.KeyDim * d.ValueDim
-				factor := float32(math.Exp(float64(decay[h])))
-				for i := 0; i < d.KeyDim; i++ {
-					off := base + i*d.ValueDim
-					for j := 0; j < d.ValueDim; j++ {
-						recurrent[off+j] *= factor
-					}
-				}
-				clear(predicted)
-				for i := 0; i < d.KeyDim; i++ {
-					off := base + i*d.ValueDim
-					kval := kv[h*d.KeyDim+i]
-					for j := 0; j < d.ValueDim; j++ {
-						predicted[j] += recurrent[off+j] * kval
-					}
-				}
-				for j := 0; j < d.ValueDim; j++ {
-					delta[j] = (v[h*d.ValueDim+j] - predicted[j]) * beta[h]
-				}
-				for i := 0; i < d.KeyDim; i++ {
-					off := base + i*d.ValueDim
-					kval, qval := kv[h*d.KeyDim+i], qv[h*d.KeyDim+i]
-					for j := 0; j < d.ValueDim; j++ {
-						recurrent[off+j] += kval * delta[j]
-						core[h*d.ValueDim+j] += recurrent[off+j] * qval
-					}
-				}
-			}
+			qwen35UpdateSSMHeadRange(qwen35SSMHeadTask{
+				state: recurrent, qv: qv, kv: kv, v: v, beta: beta, decay: decay, core: core,
+				predicted: predicted, delta: delta, factors: d.ssmFactorScratch,
+				keyDim: d.KeyDim, valueDim: d.ValueDim, start: 0, end: d.ValueHeads,
+			})
+		}
+		if stateOnly || (onlyLastOutput && token != lastIdx) {
+			continue
+		}
+		zRow := zAll[0]
+		if !onlyLastOutput {
+			zRow = zAll[token]
 		}
 		for h := 0; h < d.ValueHeads; h++ {
 			start := h * d.ValueDim
@@ -892,26 +914,54 @@ func (d *Qwen35) linearAttentionSequence(xs [][]float32, layer int, ctx context.
 				return nil, e
 			}
 			for j := 0; j < d.ValueDim; j++ {
-				segment[j] *= silu32(zAll[token][start+j])
+				segment[j] *= silu32(zRow[start+j])
 			}
 		}
-		coreAll[token] = coreStorage[token*valueWidth : (token+1)*valueWidth]
+		if onlyLastOutput {
+			coreAll[0] = core
+		} else {
+			coreAll[token] = core
+		}
+	}
+	if stateOnly {
+		return nil, nil
 	}
 	return d.matBatch(p+"ssm_out.weight", coreAll, scratch, 0)
 }
 
 func (d *Qwen35) fullAttentionSequence(xs [][]float32, layer int, ctx context.Context, scratch *qwen35SequenceScratch) ([][]float32, error) {
-	return d.fullAttentionSequenceAt(xs, layer, ctx, scratch, 0)
+	return d.fullAttentionSequenceAtMode(xs, layer, ctx, scratch, 0, false, false)
 }
 
 func (d *Qwen35) fullAttentionSequenceAt(xs [][]float32, layer int, ctx context.Context, scratch *qwen35SequenceScratch, positionOffset int) ([][]float32, error) {
+	return d.fullAttentionSequenceAtMode(xs, layer, ctx, scratch, positionOffset, false, false)
+}
+
+func (d *Qwen35) fullAttentionSequenceAtMode(xs [][]float32, layer int, ctx context.Context, scratch *qwen35SequenceScratch, positionOffset int, onlyLastOutput, stateOnly bool) ([][]float32, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	if len(xs) <= 1 && !stateOnly {
+		onlyLastOutput = false
+	}
+	lastIdx := len(xs) - 1
 	p := d.layerPrefixes[layer]
-	qgAll, err := d.matBatch(p+"attn_q.weight", xs, scratch, 0)
-	if err != nil {
-		return nil, err
+	var qgAll [][]float32
+	var qNorm []float32
+	if !stateOnly {
+		qInputs := xs
+		if onlyLastOutput {
+			qInputs = xs[lastIdx : lastIdx+1]
+		}
+		var err error
+		qgAll, err = d.matBatch(p+"attn_q.weight", qInputs, scratch, 0)
+		if err != nil {
+			return nil, err
+		}
+		qNorm, err = d.weight(p + "attn_q_norm.weight")
+		if err != nil {
+			return nil, err
+		}
 	}
 	kAll, err := d.matBatch(p+"attn_k.weight", xs, scratch, 1)
 	if err != nil {
@@ -921,16 +971,10 @@ func (d *Qwen35) fullAttentionSequenceAt(xs [][]float32, layer int, ctx context.
 	if err != nil {
 		return nil, err
 	}
-	qNorm, err := d.weight(p + "attn_q_norm.weight")
-	if err != nil {
-		return nil, err
-	}
 	kNorm, err := d.weight(p + "attn_k_norm.weight")
 	if err != nil {
 		return nil, err
 	}
-	attStorage := scratch.attention
-	attAll := make([][]float32, len(xs))
 	width, group := d.KVHeads*d.HeadDim, d.Heads/d.KVHeads
 	for token := range xs {
 		select {
@@ -939,17 +983,6 @@ func (d *Qwen35) fullAttentionSequenceAt(xs [][]float32, layer int, ctx context.
 		default:
 		}
 		position := positionOffset + token
-		q, gate := scratch.fullQ, scratch.fullGate
-		for h := 0; h < d.Heads; h++ {
-			base := h * d.HeadDim * 2
-			qseg := q[h*d.HeadDim : (h+1)*d.HeadDim]
-			copy(qseg, qgAll[token][base:base+d.HeadDim])
-			if e := d.normInPlace(qseg, qNorm); e != nil {
-				return nil, e
-			}
-			copy(gate[h*d.HeadDim:], qgAll[token][base+d.HeadDim:base+2*d.HeadDim])
-			d.rope(qseg, position)
-		}
 		k := scratch.fullK
 		copy(k, kAll[token])
 		for h := 0; h < d.KVHeads; h++ {
@@ -961,6 +994,37 @@ func (d *Qwen35) fullAttentionSequenceAt(xs [][]float32, layer int, ctx context.
 		}
 		copy(d.kCache[layer][position*width:(position+1)*width], k)
 		copy(d.vCache[layer][position*width:(position+1)*width], vAll[token])
+	}
+	if stateOnly {
+		return nil, nil
+	}
+	attStorage := scratch.attention
+	attAll := make([][]float32, len(qgAll))
+	invSqrtHead := 1 / math.Sqrt(float64(d.HeadDim))
+	kLayer := d.kCache[layer]
+	vLayer := d.vCache[layer]
+	for qi := range qgAll {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		default:
+		}
+		token := qi
+		if onlyLastOutput {
+			token = lastIdx
+		}
+		position := positionOffset + token
+		q, gate := scratch.fullQ, scratch.fullGate
+		for h := 0; h < d.Heads; h++ {
+			base := h * d.HeadDim * 2
+			qseg := q[h*d.HeadDim : (h+1)*d.HeadDim]
+			copy(qseg, qgAll[qi][base:base+d.HeadDim])
+			if e := d.normInPlace(qseg, qNorm); e != nil {
+				return nil, e
+			}
+			copy(gate[h*d.HeadDim:], qgAll[qi][base+d.HeadDim:base+2*d.HeadDim])
+			d.rope(qseg, position)
+		}
 		att := scratch.attentionOutput
 		clear(att)
 		for h := 0; h < d.Heads; h++ {
@@ -972,11 +1036,12 @@ func (d *Qwen35) fullAttentionSequenceAt(xs [][]float32, layer int, ctx context.
 				base := pos*width + kvh*d.HeadDim
 				var dot float64
 				for j := 0; j < d.HeadDim; j++ {
-					dot += float64(qh[j]) * float64(d.kCache[layer][base+j])
+					dot += float64(qh[j]) * float64(kLayer[base+j])
 				}
-				scores[pos] = dot / math.Sqrt(float64(d.HeadDim))
-				if scores[pos] > mx {
-					mx = scores[pos]
+				s := dot * invSqrtHead
+				scores[pos] = s
+				if s > mx {
+					mx = s
 				}
 			}
 			var total float64
@@ -984,20 +1049,21 @@ func (d *Qwen35) fullAttentionSequenceAt(xs [][]float32, layer int, ctx context.
 				scores[i] = math.Exp(scores[i] - mx)
 				total += scores[i]
 			}
+			attHead := att[h*d.HeadDim : (h+1)*d.HeadDim]
 			for pos := 0; pos <= position; pos++ {
 				prob := float32(scores[pos] / total)
 				base := pos*width + kvh*d.HeadDim
 				for j := 0; j < d.HeadDim; j++ {
-					att[h*d.HeadDim+j] += prob * d.vCache[layer][base+j]
+					attHead[j] += prob * vLayer[base+j]
 				}
 			}
 		}
 		for i := range att {
 			att[i] *= 1 / (1 + float32(math.Exp(float64(-gate[i]))))
 		}
-		row := attStorage[token*d.Dim : (token+1)*d.Dim]
+		row := attStorage[qi*d.Dim : (qi+1)*d.Dim]
 		copy(row, att)
-		attAll[token] = row
+		attAll[qi] = row
 	}
 	return d.matBatch(p+"attn_output.weight", attAll, scratch, 0)
 }
@@ -1010,15 +1076,34 @@ func (d *Qwen35) ForwardSequence(tokens []int) ([]float32, error) {
 }
 
 func (d *Qwen35) ForwardSequenceContext(tokens []int, ctx context.Context) ([]float32, error) {
+	return d.forwardSequenceAtMode(tokens, 0, ctx, true)
+}
+
+func (d *Qwen35) forwardSequenceAtMode(tokens []int, startPos int, ctx context.Context, computeLogits bool) ([]float32, error) {
+	completed := false
+	defer func() {
+		if !completed {
+			d.Reset()
+		}
+	}()
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	if len(tokens) == 0 {
 		return nil, errors.New("Qwen3.5 prefill requires at least one token")
 	}
-	if len(tokens) > d.MaxSeq {
+	if startPos == 0 && len(tokens) > d.MaxSeq {
 		tokens = tokens[len(tokens)-d.MaxSeq:]
 	}
+	if startPos < 0 || startPos > d.MaxSeq-len(tokens) {
+		return nil, fmt.Errorf("Qwen3.5 prefill range [%d,%d) exceeds context %d", startPos, startPos+len(tokens), d.MaxSeq)
+	}
+	if startPos == 0 && len(d.cachedIDs) > 0 {
+		d.clearRecurrentState()
+		d.cachedIDs = d.cachedIDs[:0]
+	}
+	wasSequential := startPos == len(d.cachedIDs)
+	d.cachedIDs = d.cachedIDs[:0]
 	keyWidth, valueWidth := d.KeyHeads*d.KeyDim, d.ValueHeads*d.ValueDim
 	convWidth := 2*keyWidth + valueWidth
 	normFlat := make([]float32, len(tokens)*d.Dim)
@@ -1030,7 +1115,7 @@ func (d *Qwen35) ForwardSequenceContext(tokens []int, ctx context.Context) ([]fl
 		mixed: make([]float32, len(tokens)*convWidth), core: make([]float32, len(tokens)*valueWidth),
 		normRows:  normRows,
 		attention: make([]float32, len(tokens)*d.Dim), attentionOutput: make([]float32, d.Dim),
-		scores: make([]float64, len(tokens)), q: make([]float32, valueWidth), k: make([]float32, valueWidth),
+		scores: make([]float64, startPos+len(tokens)), q: make([]float32, valueWidth), k: make([]float32, valueWidth),
 		beta: make([]float32, d.ValueHeads), decay: make([]float32, d.ValueHeads),
 		predicted: make([]float32, d.ValueDim), delta: make([]float32, d.ValueDim),
 		fullQ: make([]float32, d.Dim), fullGate: make([]float32, d.Dim), fullK: make([]float32, d.KVHeads*d.HeadDim),
@@ -1047,6 +1132,7 @@ func (d *Qwen35) ForwardSequenceContext(tokens []int, ctx context.Context) ([]fl
 		}
 		x[i] = row
 	}
+	lastIdx := len(x) - 1
 	for layer := 0; layer < d.Layers; layer++ {
 		select {
 		case <-ctx.Done():
@@ -1054,6 +1140,9 @@ func (d *Qwen35) ForwardSequenceContext(tokens []int, ctx context.Context) ([]fl
 		default:
 		}
 		p := d.layerPrefixes[layer]
+		isLastLayer := layer == d.Layers-1
+		stateOnly := isLastLayer && !computeLogits
+		onlyLast := isLastLayer && computeLogits && len(x) > 1
 		aw, e := d.weight(p + "attn_norm.weight")
 		if e != nil {
 			return nil, e
@@ -1064,30 +1153,39 @@ func (d *Qwen35) ForwardSequenceContext(tokens []int, ctx context.Context) ([]fl
 		}
 		var branch [][]float32
 		if d.full[layer] {
-			branch, e = d.fullAttentionSequence(h, layer, ctx, scratch)
+			branch, e = d.fullAttentionSequenceAtMode(h, layer, ctx, scratch, startPos, onlyLast, stateOnly)
 		} else {
-			branch, e = d.linearAttentionSequence(h, layer, ctx, scratch)
+			branch, e = d.linearAttentionSequenceMode(h, layer, ctx, scratch, onlyLast, stateOnly)
 		}
 		if e != nil {
 			return nil, e
 		}
-		for i := range x {
-			for j := range x[i] {
-				x[i][j] += branch[i][j]
+		if stateOnly {
+			continue
+		}
+		xActive := x
+		hActive := h
+		if onlyLast {
+			xActive = x[lastIdx : lastIdx+1]
+			hActive = h[lastIdx : lastIdx+1]
+		}
+		for i := range xActive {
+			for j := range xActive[i] {
+				xActive[i][j] += branch[i][j]
 			}
 		}
 		fn, e := d.weight(p + "post_attention_norm.weight")
 		if e != nil {
 			return nil, e
 		}
-		if e := d.normBatchInto(x, fn, h); e != nil {
+		if e := d.normBatchInto(xActive, fn, hActive); e != nil {
 			return nil, e
 		}
-		gate, e := d.matBatch(p+"ffn_gate.weight", h, scratch, 0)
+		gate, e := d.matBatch(p+"ffn_gate.weight", hActive, scratch, 0)
 		if e != nil {
 			return nil, e
 		}
-		up, e := d.matBatch(p+"ffn_up.weight", h, scratch, 1)
+		up, e := d.matBatch(p+"ffn_up.weight", hActive, scratch, 1)
 		if e != nil {
 			return nil, e
 		}
@@ -1100,24 +1198,41 @@ func (d *Qwen35) ForwardSequenceContext(tokens []int, ctx context.Context) ([]fl
 		if e != nil {
 			return nil, e
 		}
-		for i := range x {
-			for j := range x[i] {
-				x[i][j] += down[i][j]
+		for i := range xActive {
+			for j := range xActive[i] {
+				xActive[i][j] += down[i][j]
 			}
 		}
+	}
+	if !computeLogits {
+		completed = true
+		if wasSequential {
+			d.cachedIDs = append(d.cachedIDs[:startPos], tokens...)
+		}
+		return nil, nil
 	}
 	ow, e := d.weight("output_norm.weight")
 	if e != nil {
 		return nil, e
 	}
 	last := scratch.normRows[0]
-	if e := d.normInto(x[len(x)-1], ow, last); e != nil {
+	if e := d.normInto(x[lastIdx], ow, last); e != nil {
 		return nil, e
 	}
+	var logits []float32
 	if _, ok := d.GGUF.Tensors["output.weight"]; ok {
-		return d.matAlloc("output.weight", last)
+		logits, e = d.matAlloc("output.weight", last)
+	} else {
+		logits, e = d.GGUF.MatVec("token_embd.weight", last, 0)
 	}
-	return d.GGUF.MatVec("token_embd.weight", last, 0)
+	if e != nil {
+		return nil, e
+	}
+	completed = true
+	if wasSequential {
+		d.cachedIDs = append(d.cachedIDs[:startPos], tokens...)
+	}
+	return logits, nil
 }
 
 // forwardSequenceLogitsAt runs a causal token batch against the model's
@@ -1425,44 +1540,14 @@ func (d *Qwen35) linearAttention(x []float32, layer int) ([]float32, error) {
 	state := d.recurrent[layer]
 	core := d.ssmCore
 	clear(core)
-	if d.ssmWorkers > 1 {
+	if d.ssmWorkers > 1 && d.ssmPool != nil {
 		d.ssmPool.run(d, state, qv, kv, v, beta, decay, core)
-	} else if d.ssmNative {
+	} else {
 		qwen35UpdateSSMHeadRange(qwen35SSMHeadTask{
 			state: state, qv: qv, kv: kv, v: v, beta: beta, decay: decay, core: core,
 			predicted: d.ssmPredicted, delta: d.ssmDelta, factors: d.ssmFactorScratch,
-			keyDim: d.KeyDim, valueDim: d.ValueDim, start: 0, end: d.ValueHeads, native: true,
+			keyDim: d.KeyDim, valueDim: d.ValueDim, start: 0, end: d.ValueHeads, native: d.ssmNative,
 		})
-	} else {
-		for h := 0; h < d.ValueHeads; h++ {
-			base := h * d.KeyDim * d.ValueDim
-			factor := float32(math.Exp(float64(decay[h])))
-			predicted, delta := d.ssmPredicted, d.ssmDelta
-			clear(predicted)
-			// Decay each state element immediately before its contribution to
-			// predicted, avoiding a second full read of the recurrent matrix.
-			for i := 0; i < d.KeyDim; i++ {
-				off := base + i*d.ValueDim
-				kval := kv[h*d.KeyDim+i]
-				for j := 0; j < d.ValueDim; j++ {
-					decayed := state[off+j] * factor
-					state[off+j] = decayed
-					predicted[j] += decayed * kval
-				}
-			}
-			for j := 0; j < d.ValueDim; j++ {
-				delta[j] = (v[h*d.ValueDim+j] - predicted[j]) * beta[h]
-			}
-			for i := 0; i < d.KeyDim; i++ {
-				off := base + i*d.ValueDim
-				kval := kv[h*d.KeyDim+i]
-				qval := qv[h*d.KeyDim+i]
-				for j := 0; j < d.ValueDim; j++ {
-					state[off+j] += kval * delta[j]
-					core[h*d.ValueDim+j] += state[off+j] * qval
-				}
-			}
-		}
 	}
 	nw, e := d.weight(p + "ssm_norm.weight")
 	if e != nil {
@@ -1594,6 +1679,13 @@ func (d *Qwen35) forward(token, position int, collectTrace bool) ([]float32, [][
 	if token < 0 || position < 0 || position >= d.MaxSeq {
 		return nil, nil, errors.New("Qwen3.5 token or position outside configured range")
 	}
+	if position == 0 && len(d.cachedIDs) > 0 {
+		d.clearRecurrentState()
+		d.cachedIDs = d.cachedIDs[:0]
+	}
+	prevLen := len(d.cachedIDs)
+	wasSequential := position == prevLen
+	d.cachedIDs = d.cachedIDs[:0]
 	x, e := d.rowInto("token_embd.weight", token)
 	if e != nil {
 		return nil, nil, e
@@ -1661,23 +1753,72 @@ func (d *Qwen35) forward(token, position int, collectTrace bool) ([]float32, [][
 	if e = d.normInto(x, ow, d.normScratch); e != nil {
 		return nil, nil, e
 	}
+	var logits []float32
 	if _, ok := d.GGUF.Tensors["output.weight"]; ok {
-		logits, err := d.mat("output.weight", d.normScratch)
-		return logits, trace, err
+		logits, e = d.mat("output.weight", d.normScratch)
+	} else {
+		logits, e = d.mat("token_embd.weight", d.normScratch)
 	}
-	logits, err := d.GGUF.MatVec("token_embd.weight", d.normScratch, 0)
-	return logits, trace, err
+	if e != nil {
+		return nil, trace, e
+	}
+	if wasSequential {
+		d.cachedIDs = append(d.cachedIDs[:prevLen], token)
+	}
+	return logits, trace, nil
 }
 
-func (d *Qwen35) Reset() {
-	d.lastPrefill = 0
-	d.lastGenerated = 0
+func (d *Qwen35) clearRecurrentState() {
 	for _, s := range d.convState {
 		clear(s)
 	}
 	for _, s := range d.recurrent {
 		clear(s)
 	}
+}
+
+func (d *Qwen35) saveRecurrentCheckpoint(ids []int) {
+	if d.ckptConv == nil {
+		d.ckptConv = make(map[int][]float32, len(d.convState))
+	}
+	if d.ckptRecurrent == nil {
+		d.ckptRecurrent = make(map[int][]float32, len(d.recurrent))
+	}
+	for layer, s := range d.convState {
+		buf := d.ckptConv[layer]
+		if len(buf) != len(s) {
+			buf = make([]float32, len(s))
+			d.ckptConv[layer] = buf
+		}
+		copy(buf, s)
+	}
+	for layer, s := range d.recurrent {
+		buf := d.ckptRecurrent[layer]
+		if len(buf) != len(s) {
+			buf = make([]float32, len(s))
+			d.ckptRecurrent[layer] = buf
+		}
+		copy(buf, s)
+	}
+	d.ckptIDs = append(d.ckptIDs[:0], ids...)
+}
+
+func (d *Qwen35) restoreRecurrentCheckpoint() {
+	for layer, s := range d.convState {
+		copy(s, d.ckptConv[layer])
+	}
+	for layer, s := range d.recurrent {
+		copy(s, d.ckptRecurrent[layer])
+	}
+	d.cachedIDs = append(d.cachedIDs[:0], d.ckptIDs...)
+}
+
+func (d *Qwen35) Reset() {
+	d.lastPrefill = 0
+	d.lastGenerated = 0
+	d.cachedIDs = d.cachedIDs[:0]
+	d.ckptIDs = d.ckptIDs[:0]
+	d.clearRecurrentState()
 }
 
 func (d *Qwen35) Generate(ctx context.Context, prompt []int, tok *tokenizer.Tokenizer, emit func(string), temperature, topP, repetition float64, topK, maxNew int) error {
@@ -1687,13 +1828,26 @@ func (d *Qwen35) Generate(ctx context.Context, prompt []int, tok *tokenizer.Toke
 	if maxNew < 0 {
 		return errors.New("max_new cannot be negative")
 	}
-	d.Reset()
 	ids := append([]int(nil), prompt...)
 	if len(ids) == 0 {
 		ids = []int{tok.BOS}
 	}
+	trimmed := false
 	if len(ids) > d.MaxSeq {
 		ids = ids[len(ids)-d.MaxSeq:]
+		trimmed = true
+	}
+	startPos := 0
+	if !trimmed && os.Getenv("LOCALAI_DISABLE_PREFIX_CACHE") != "1" {
+		if strictPrefixMatch(d.cachedIDs, ids) {
+			startPos = len(d.cachedIDs)
+		} else if strictPrefixMatch(d.ckptIDs, ids) {
+			d.restoreRecurrentCheckpoint()
+			startPos = len(d.ckptIDs)
+		}
+	}
+	if startPos == 0 {
+		d.Reset()
 	}
 	started := time.Now()
 	select {
@@ -1701,7 +1855,28 @@ func (d *Qwen35) Generate(ctx context.Context, prompt []int, tok *tokenizer.Toke
 		return nil
 	default:
 	}
-	logits, err := d.ForwardSequenceContext(ids, ctx)
+	d.lastGenerated = 0
+	var logits []float32
+	var err error
+	splitPos := findTrailingThinkSplit(ids, startPos, tok)
+	if splitPos > startPos {
+		if _, err = d.forwardSequenceAtMode(ids[startPos:splitPos], startPos, ctx, false); err != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
+			return err
+		}
+		d.saveRecurrentCheckpoint(ids[:splitPos])
+		logits, err = d.forwardSequenceAtMode(ids[splitPos:], splitPos, ctx, true)
+	} else if splitPos == startPos {
+		d.saveRecurrentCheckpoint(ids[:startPos])
+		logits, err = d.forwardSequenceAtMode(ids[startPos:], startPos, ctx, true)
+	} else {
+		logits, err = d.forwardSequenceAtMode(ids[startPos:], startPos, ctx, true)
+		if err == nil {
+			d.saveRecurrentCheckpoint(ids)
+		}
+	}
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil
@@ -1735,7 +1910,7 @@ func (d *Qwen35) Generate(ctx context.Context, prompt []int, tok *tokenizer.Toke
 			flush()
 			return nil
 		}
-		next, err := sample(logits, ids, temperature, topP, repetition, topK, tok.StopIDs, rng)
+		next, err := sampleWithScratch(logits, ids, temperature, topP, repetition, topK, tok.StopIDs, rng, &d.sampleScratch)
 		if err != nil {
 			return err
 		}

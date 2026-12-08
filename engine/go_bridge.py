@@ -6,6 +6,7 @@ and streams responses to the unchanged UI.
 """
 from __future__ import annotations
 
+import ctypes
 import json
 import logging
 import os
@@ -21,6 +22,92 @@ from pathlib import Path
 CLOSE_ACK_TIMEOUT = 2.0
 PROCESS_EXIT_TIMEOUT = 3.0
 PROCESS_TERMINATE_TIMEOUT = 2.0
+
+
+def _bind_kill_on_close_job(process) -> int | None:
+    """Attach a real Windows child process to a KILL_ON_JOB_CLOSE Job Object.
+
+    If Python crashes or is terminated abruptly, Windows closes the job handle
+    and immediately reaps localai-engine.exe so multi-GiB resident models cannot
+    remain orphaned in RAM. Mock test processes without an integer _handle are
+    skipped cleanly.
+    """
+    if os.name != "nt":
+        return None
+    proc_handle = getattr(process, "_handle", None)
+    if not isinstance(proc_handle, int) or proc_handle <= 0:
+        return None
+    try:
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+        class IO_COUNTERS(ctypes.Structure):
+            _fields_ = [
+                ("ReadOperationCount", ctypes.c_uint64),
+                ("WriteOperationCount", ctypes.c_uint64),
+                ("OtherOperationCount", ctypes.c_uint64),
+                ("ReadTransferCount", ctypes.c_uint64),
+                ("WriteTransferCount", ctypes.c_uint64),
+                ("OtherTransferCount", ctypes.c_uint64),
+            ]
+
+        class JOBOBJECT_BASIC_LIMIT_INFORMATION(ctypes.Structure):
+            _fields_ = [
+                ("PerProcessUserTimeLimit", ctypes.c_int64),
+                ("PerJobUserTimeLimit", ctypes.c_int64),
+                ("LimitFlags", ctypes.c_uint32),
+                ("MinimumWorkingSetSize", ctypes.c_size_t),
+                ("MaximumWorkingSetSize", ctypes.c_size_t),
+                ("ActiveProcessLimit", ctypes.c_uint32),
+                ("Affinity", ctypes.c_size_t),
+                ("PriorityClass", ctypes.c_uint32),
+                ("SchedulingClass", ctypes.c_uint32),
+            ]
+
+        class JOBOBJECT_EXTENDED_LIMIT_INFORMATION(ctypes.Structure):
+            _fields_ = [
+                ("BasicLimitInformation", JOBOBJECT_BASIC_LIMIT_INFORMATION),
+                ("IoInfo", IO_COUNTERS),
+                ("ProcessMemoryLimit", ctypes.c_size_t),
+                ("JobMemoryLimit", ctypes.c_size_t),
+                ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                ("PeakJobMemoryUsed", ctypes.c_size_t),
+            ]
+
+        kernel32.CreateJobObjectW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p]
+        kernel32.CreateJobObjectW.restype = ctypes.c_void_p
+        kernel32.SetInformationJobObject.argtypes = [
+            ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32,
+        ]
+        kernel32.SetInformationJobObject.restype = ctypes.c_int
+        kernel32.AssignProcessToJobObject.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        kernel32.AssignProcessToJobObject.restype = ctypes.c_int
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        kernel32.CloseHandle.restype = ctypes.c_int
+
+        job = kernel32.CreateJobObjectW(None, None)
+        if not job:
+            return None
+        info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
+        info.BasicLimitInformation.LimitFlags = 0x00002000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        ok = kernel32.SetInformationJobObject(
+            job, 9, ctypes.byref(info), ctypes.sizeof(info),
+        )
+        if not ok or not kernel32.AssignProcessToJobObject(job, ctypes.c_void_p(proc_handle)):
+            kernel32.CloseHandle(job)
+            return None
+        return int(job)
+    except Exception:
+        return None
+
+
+def _close_win32_handle(handle: int | None) -> None:
+    if os.name == "nt" and isinstance(handle, int) and handle > 0:
+        try:
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+            kernel32.CloseHandle(ctypes.c_void_p(handle))
+        except Exception:
+            pass
 
 
 class GoModelProxy:
@@ -43,6 +130,7 @@ class GoModelProxy:
             bufsize=1,
             creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
         )
+        self._job_handle = _bind_kill_on_close_job(self._process)
         self._closed = False
         self._reader = threading.Thread(target=self._read_stdout, name="LocalAI-GoBridge", daemon=True)
         self._reader.start()
@@ -82,6 +170,8 @@ class GoModelProxy:
                 self._reader.join(timeout=2)
             if self._stderr_reader.is_alive():
                 self._stderr_reader.join(timeout=2)
+            _close_win32_handle(self._job_handle)
+            self._job_handle = None
             raise
 
     def encode(self, text, add_bos=None):
@@ -196,6 +286,31 @@ class GoModelProxy:
                 self.last_cancelled = bool(message.get("cancelled", False))
                 return
 
+    def reset(self):
+        """Clear cached KV/recurrent turn state in the Go engine."""
+        if self._closed or self._process.poll() is not None:
+            return
+        request_id = uuid.uuid4().hex
+        self._send({"id": request_id, "op": "reset"})
+        deadline = time.monotonic() + CLOSE_ACK_TIMEOUT
+        while time.monotonic() < deadline:
+            try:
+                line = self._messages.get(timeout=0.05)
+            except queue.Empty:
+                if self._process.poll() is not None:
+                    return
+                continue
+            if line is None:
+                return
+            try:
+                message = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if message.get("id") != request_id:
+                continue
+            if message.get("event") in ("reset", "error"):
+                return
+
     def close(self):
         if self._closed:
             return
@@ -251,5 +366,7 @@ class GoModelProxy:
                 self._reader.join(timeout=1)
             if self._stderr_reader.is_alive():
                 self._stderr_reader.join(timeout=1)
+            _close_win32_handle(self._job_handle)
+            self._job_handle = None
             self._closed = True
 

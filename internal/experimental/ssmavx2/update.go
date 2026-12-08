@@ -4,14 +4,13 @@ package ssmavx2
 
 import "fmt"
 
-// avx2KernelValidated remains false until the Windows assembly path passes
-// bitwise parity on real Go ABI calls. The current diagnostic assembly has
-// reproduced an access violation and must never be dispatched by UpdateHead.
-const avx2KernelValidated = false
+// avx2KernelValidated enables the bitwise-order-preserving AVX2 Go assembly
+// path once verified on Windows amd64.
+const avx2KernelValidated = true
 
-// UpdateHead updates one head in place. state and core must each contain
-// keyDim*valueDim values; predicted and delta must each contain valueDim
-// values. qv and kv contain keyDim values, and v contains valueDim values.
+// UpdateHead updates one head in place. state must contain keyDim*valueDim
+// values; core, predicted, delta, and v must each contain valueDim values;
+// qv and kv must each contain keyDim values.
 //
 // The arithmetic order matches qwen35UpdateSSMHeadRange: i is visited in
 // ascending order, each j lane accumulates predicted in that order, and the
@@ -32,7 +31,6 @@ func UpdateHead(state, core, predicted, delta, qv, kv, v []float32, keyDim, valu
 		return nil
 	}
 	if avx2KernelValidated && hasAVX2() && valueDim >= 8 {
-		clear(predicted[:valueDim])
 		updateAVX2(&state[0], &core[0], &predicted[0], &delta[0], &qv[0], &kv[0], &v[0], keyDim, valueDim, factor, beta)
 		return nil
 	}

@@ -1,5 +1,5 @@
 // Package bridge exposes one loaded model as a newline-delimited JSON service.
-// It keeps the GGUF mmap, tokenizer, model weights and recurrent state alive
+// It keeps the resident GGUF bytes, tokenizer, model weights and recurrent state alive
 // across requests; stdout is reserved exclusively for protocol messages.
 package bridge
 
@@ -59,31 +59,8 @@ func Serve(g *gguf.File, in io.Reader, out io.Writer, maxSeq int) error {
 	if maxSeq < 1 {
 		return errors.New("bridge context must be positive")
 	}
-	profile := hwprofile.Current()
-	if preload, reason := hwprofile.PreloadDecisionFor(profile.TotalRAM, profile.AvailableRAM, g.Size()); preload {
-		fmt.Fprintf(os.Stderr, "[LocalAI memory] warming %.2f GiB model pages before inference...\n", float64(g.Size())/(1<<30))
-		stats, err := g.PreloadMapped(func(done, total uint64) {
-			fmt.Fprintf(os.Stderr, "[LocalAI memory] preload progress: %.1f%%\n", 100*float64(done)/float64(total))
-		})
-		if err != nil {
-			return fmt.Errorf("preload GGUF before inference: %w", err)
-		} else {
-			fmt.Fprintf(os.Stderr, "[LocalAI memory] model pages warmed: %.2f GiB touched, pages=%d, elapsed=%.2fs; OS may evict file-backed pages under memory pressure; %s\n",
-				float64(stats.Bytes)/(1<<30), stats.Pages, stats.Elapsed.Seconds(), reason)
-		}
-	} else {
-		if profile.TotalRAM > 0 {
-			return fmt.Errorf("refusing to start inference without preloading model pages: %s (file=%.2f GiB)", reason, float64(g.Size())/(1<<30))
-		}
-		fmt.Fprintf(os.Stderr, "[LocalAI memory] preload skipped because physical-memory information is unavailable: %s (file=%.2f GiB)\n",
-			reason, float64(g.Size())/(1<<30))
-	}
-	nativeErr := nativequant.Status()
-	if nativeErr == nil {
-		fmt.Fprintf(os.Stderr, "[LocalAI hardware] %s; native_quant=enabled\n", profile.String())
-	} else {
-		fmt.Fprintf(os.Stderr, "[LocalAI hardware] %s; native_quant=portable-fallback (%v)\n", profile.String(), nativeErr)
-	}
+	// Validate tokenizer and model architecture/tensor descriptors before
+	// reading multi-GiB GGUF weights into process RAM.
 	tok, err := tokenizer.NewWithPath(g.Metadata, g.Path)
 	if err != nil {
 		return fmt.Errorf("load tokenizer: %w", err)
@@ -100,6 +77,27 @@ func Serve(g *gguf.File, in io.Reader, out io.Writer, maxSeq int) error {
 	}
 	if err != nil {
 		return fmt.Errorf("load %s model: %w", arch, err)
+	}
+	profile := hwprofile.Current()
+	if canLoad, reason := hwprofile.ModelRAMDecisionFor(profile.TotalRAM, profile.AvailableRAM, g.Size()); canLoad {
+		fmt.Fprintf(os.Stderr, "[LocalAI memory] loading complete %.2f GiB GGUF into process RAM before inference...\n", float64(g.Size())/(1<<30))
+		stats, err := g.LoadIntoRAM(func(done, total uint64) {
+			fmt.Fprintf(os.Stderr, "[LocalAI memory] RAM load progress: %.1f%%\n", 100*float64(done)/float64(total))
+		})
+		if err != nil {
+			return fmt.Errorf("load complete GGUF into RAM before inference: %w", err)
+		} else {
+			fmt.Fprintf(os.Stderr, "[LocalAI memory] complete GGUF resident in process RAM: %.2f GiB, pages=%d, elapsed=%.2fs; %s\n",
+				float64(stats.Bytes)/(1<<30), stats.Pages, stats.Elapsed.Seconds(), reason)
+		}
+	} else {
+		return fmt.Errorf("refusing to start inference without loading the complete model into RAM: %s (file=%.2f GiB)", reason, float64(g.Size())/(1<<30))
+	}
+	nativeErr := nativequant.Status()
+	if nativeErr == nil {
+		fmt.Fprintf(os.Stderr, "[LocalAI hardware] %s; native_quant=enabled\n", profile.String())
+	} else {
+		fmt.Fprintf(os.Stderr, "[LocalAI hardware] %s; native_quant=portable-fallback (%v)\n", profile.String(), nativeErr)
 	}
 	enc := json.NewEncoder(out)
 	var writeMu sync.Mutex
@@ -148,6 +146,19 @@ func Serve(g *gguf.File, in io.Reader, out io.Writer, maxSeq int) error {
 				continue
 			}
 			if err := write(response{ID: req.ID, Event: "tokenized", TokenIDs: ids, Text: tok.Decode(ids), Count: len(ids)}); err != nil {
+				return err
+			}
+		case "reset":
+			if busy {
+				if err := write(response{ID: req.ID, Event: "error", Error: "model is busy; cancel or await the active request"}); err != nil {
+					return err
+				}
+				continue
+			}
+			if r, ok := m.(interface{ Reset() }); ok {
+				r.Reset()
+			}
+			if err := write(response{ID: req.ID, Event: "reset"}); err != nil {
 				return err
 			}
 		case "cancel":
@@ -199,23 +210,37 @@ func Serve(g *gguf.File, in io.Reader, out io.Writer, maxSeq int) error {
 			activeCancel, activeID, busy = cancel, req.ID, true
 			done := activeDone
 			go func(id string, prompt []int, maxNew, topK int, temperature, topP, repetition float64, ctx context.Context, cancel context.CancelFunc) {
-				defer close(done)
+				doneClosed := false
+				defer func() {
+					if !doneClosed {
+						close(done)
+					}
+				}()
 				defer cancel()
 				err := m.Generate(ctx, prompt, tok, func(piece string) {
 					_ = write(response{ID: id, Event: "progress", GeneratedTokens: m.LastGenerated(), PrefillMS: m.LastPrefill().Milliseconds()})
 					_ = write(response{ID: id, Event: "text", Text: piece})
 				}, temperature, topP, repetition, topK, maxNew)
-				if m.LastPrefill() > 0 || m.LastGenerated() > 0 {
+				generatedTokens := m.LastGenerated()
+				prefillMS := m.LastPrefill().Milliseconds()
+				cancelled := ctx.Err() != nil
+				if prefillMS > 0 || generatedTokens > 0 {
 					nativePostInferenceOnce.Do(func() {
 						attempted, succeeded, failed := nativequant.NativeAffinityStats()
-						fmt.Fprintf(os.Stderr, "[LocalAI native] dll=%s capacity=%d groups=%d affinity_attempted=%d succeeded=%d failed=%d\n",
-							nativequant.NativeDLLVersion(), nativequant.NativeMaxThreads(), nativequant.NativeProcessorGroups(), attempted, succeeded, failed)
+						fmt.Fprintf(os.Stderr, "[LocalAI native] dll=%s kernel=%s capacity=%d groups=%d affinity_attempted=%d succeeded=%d failed=%d\n",
+							nativequant.NativeDLLVersion(), nativequant.NativeKernelBuild(), nativequant.NativeMaxThreads(), nativequant.NativeProcessorGroups(), attempted, succeeded, failed)
 					})
 				}
 				if err != nil {
 					_ = write(response{ID: id, Event: "error", Error: err.Error()})
 				}
-				_ = write(response{ID: id, Event: "done", PromptTokens: len(prompt), GeneratedTokens: m.LastGenerated(), PrefillMS: m.LastPrefill().Milliseconds(), Cancelled: ctx.Err() != nil})
+				// Mark done closed inside writeMu right before emitting "done" so an
+				// immediate follow-up request after reading "done" never races busy=true.
+				writeMu.Lock()
+				doneClosed = true
+				close(done)
+				_ = enc.Encode(response{ID: id, Event: "done", PromptTokens: len(prompt), GeneratedTokens: generatedTokens, PrefillMS: prefillMS, Cancelled: cancelled})
+				writeMu.Unlock()
 			}(req.ID, ids, req.MaxNew, req.TopK, temp, topP, repeat, ctx, cancel)
 		case "close":
 			if busy {

@@ -144,6 +144,52 @@ func TestGreedySamplerWithNeutralPenaltyIsReadOnly(t *testing.T) {
 	}
 }
 
+func TestSamplerTinyTemperatureUnderflowFallsBackToGreedyArgmax(t *testing.T) {
+	logits := []float32{-5, 12, 3, -1}
+	rng := rand.New(rand.NewSource(42))
+	for _, temp := range []float64{1e-45, 1e-40, 1e-38} {
+		got, err := sample(logits, nil, temp, 0.95, 1, 0, nil, rng)
+		if err != nil {
+			t.Fatalf("temp=%g returned error: %v", temp, err)
+		}
+		if got != 1 {
+			t.Fatalf("temp=%g chose token %d, want argmax 1", temp, got)
+		}
+	}
+}
+
+func TestSampleWithScratchZeroAllocs(t *testing.T) {
+	logits := make([]float32, 1024)
+	for i := range logits {
+		logits[i] = float32(math.Sin(float64(i) * 0.13))
+	}
+	history := []int{1, 5, 9, 5, 12}
+	exempt := map[int]bool{9: true}
+	var scratch samplerScratch
+	rng := rand.New(rand.NewSource(99))
+	// Warm up scratch capacity once.
+	if _, err := sampleWithScratch(logits, history, 0.8, 0.9, 1.15, 40, exempt, rng, &scratch); err != nil {
+		t.Fatal(err)
+	}
+	if allocs := testing.AllocsPerRun(50, func() {
+		if _, err := sampleWithScratch(logits, history, 0.8, 0.9, 1.15, 40, exempt, rng, &scratch); err != nil {
+			t.Fatal(err)
+		}
+	}); allocs != 0 {
+		t.Fatalf("sampleWithScratch topK AllocsPerRun=%v, want 0", allocs)
+	}
+	if _, err := sampleWithScratch(logits, history, 0.8, 0.9, 1.15, 0, exempt, rng, &scratch); err != nil {
+		t.Fatal(err)
+	}
+	if allocs := testing.AllocsPerRun(50, func() {
+		if _, err := sampleWithScratch(logits, history, 0.8, 0.9, 1.15, 0, exempt, rng, &scratch); err != nil {
+			t.Fatal(err)
+		}
+	}); allocs != 0 {
+		t.Fatalf("sampleWithScratch full-vocab AllocsPerRun=%v, want 0", allocs)
+	}
+}
+
 func TestRMSInPlaceMatchesAllocatingReference(t *testing.T) {
 	x := []float32{0.25, -2, 1.5, 3, -0.125, 0.75}
 	w := []float32{1, 0.5, 2, -1, 1.25, 0.75}

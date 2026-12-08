@@ -96,7 +96,7 @@ func UpdateRange(state, qv, kv, v, beta, factors, core, predicted, delta []float
 		uintptr(unsafe.Pointer(&delta[0])), uintptr(headCount), uintptr(headStart),
 		uintptr(headEnd), uintptr(keyDim), uintptr(valueDim),
 	}
-	result, _, callErr := syscall.SyscallN(update.Addr(), args[:]...)
+	result, _, _ := syscall.SyscallN(update.Addr(), args[:]...)
 	runtime.KeepAlive(state)
 	runtime.KeepAlive(qv)
 	runtime.KeepAlive(kv)
@@ -106,9 +106,6 @@ func UpdateRange(state, qv, kv, v, beta, factors, core, predicted, delta []float
 	runtime.KeepAlive(core)
 	runtime.KeepAlive(predicted)
 	runtime.KeepAlive(delta)
-	if callErr != 0 {
-		return fmt.Errorf("native SSM ABI call failed: %w", callErr)
-	}
 	if result != 1 {
 		return errors.New("native SSM: candidate rejected its inputs or failed")
 	}

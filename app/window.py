@@ -5,7 +5,7 @@ import threading
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QThread, Signal, Slot, Qt
+from PySide6.QtCore import QObject, QThread, QTimer, Signal, Slot, Qt
 from PySide6.QtCore import QSettings
 from PySide6.QtGui import QAction, QActionGroup, QPixmap
 from PySide6.QtWidgets import (
@@ -35,6 +35,11 @@ class _QtLogHandler(logging.Handler):
             pass
 
 
+def _strip_historical_think(content):
+    """Remove leading <think>...</think> reasoning from prior assistant turns."""
+    return re.sub(r'^\s*<think>.*?</think>\s*', '', str(content), flags=re.DOTALL)
+
+
 def format_chat(messages, metadata):
     """Format the small supported chat subset for common instruct GGUFs."""
     template = str(metadata.get('tokenizer.chat_template', ''))
@@ -42,12 +47,18 @@ def format_chat(messages, metadata):
     is_zaya = architecture == 'zaya'
     is_qwen = '<|im_start|>' in template or str(metadata.get('tokenizer.ggml.pre', '')).startswith(('qwen2', 'qwen3', 'qwen35'))
     is_llama3 = '<|start_header_id|>' in template or 'llama-bpe' in str(metadata.get('tokenizer.ggml.pre', ''))
+    is_mistral = architecture == 'mistral' or '[INST]' in template
+    cleaned_messages = [
+        {**m, 'content': _strip_historical_think(m.get('content', ''))}
+        if m.get('role') == 'assistant' else m
+        for m in messages
+    ]
     if is_qwen:
         qwen35 = (
             architecture in {'qwen35', 'qwen3.5'}
             or str(metadata.get('tokenizer.ggml.pre', '')).startswith('qwen35')
         )
-        prompt_messages = list(messages)
+        prompt_messages = list(cleaned_messages)
         if is_zaya and not any(m.get('role') == 'system' for m in prompt_messages):
             language = str(metadata.get('_localai_language', 'ru')).lower()
             prompt_messages.insert(0, {
@@ -86,7 +97,7 @@ def format_chat(messages, metadata):
             return bos_token + prompt + '<|im_start|>assistant\n<think>\n</think>\n\n'
         return prompt + '<|im_start|>assistant\n'
     if is_llama3:
-        prompt = ''.join(f"<|start_header_id|>{m['role']}<|end_header_id|>\n\n{m['content'].strip()}<|eot_id|>" for m in messages)
+        prompt = ''.join(f"<|start_header_id|>{m['role']}<|end_header_id|>\n\n{m['content'].strip()}<|eot_id|>" for m in cleaned_messages)
         # Llama 3's embedded template starts with bos_token. GGUF exporters may
         # set add_bos_token=false because the chat template inserts it itself;
         # omitting it here makes otherwise valid prompts produce poor/garbled
@@ -95,7 +106,26 @@ def format_chat(messages, metadata):
         bos_id = int(metadata.get('tokenizer.ggml.bos_token_id', 128000))
         bos_token = tokens[bos_id] if 0 <= bos_id < len(tokens) else '<|begin_of_text|>'
         return bos_token + prompt + '<|start_header_id|>assistant<|end_header_id|>\n\n'
-    prompt = ''.join(f"{m['role'].capitalize()}: {m['content']}\n" for m in messages)
+    if is_mistral:
+        tokens = metadata.get('tokenizer.ggml.tokens', ())
+        bos_id = int(metadata.get('tokenizer.ggml.bos_token_id', 1))
+        bos_token = tokens[bos_id] if 0 <= bos_id < len(tokens) else '<s>'
+        eos_id = int(metadata.get('tokenizer.ggml.eos_token_id', 2))
+        eos_token = tokens[eos_id] if 0 <= eos_id < len(tokens) else '</s>'
+        parts = [bos_token]
+        system_prefix = ''
+        for m in cleaned_messages:
+            role = m.get('role')
+            body = str(m.get('content', '')).strip()
+            if role == 'system':
+                system_prefix = f'{body}\n\n' if not system_prefix else f'{system_prefix}{body}\n\n'
+            elif role == 'user':
+                parts.append(f'[INST] {system_prefix}{body} [/INST]')
+                system_prefix = ''
+            elif role == 'assistant':
+                parts.append(f' {body}{eos_token}')
+        return ''.join(parts)
+    prompt = ''.join(f"{m['role'].capitalize()}: {m['content']}\n" for m in cleaned_messages)
     return prompt + 'Assistant: '
 
 
@@ -198,7 +228,7 @@ def append_user_message(messages, content, architecture=''):
                             'Краткий контекст предыдущего ответа (не повторяй его автоматически). '
                             'Выполни именно текущий запрос пользователя; используй этот контекст '
                             'только для понимания ссылки на предыдущую задачу.\n\n'
-                            + (task_guidance if not verification_request else '') + context_summary
+                            + task_guidance + context_summary
                         ),
                     }]
             else:
@@ -273,7 +303,7 @@ def truncate_repeated_function_definition(text):
     definition instead of displaying several copies or a partial extra copy.
     """
     definitions = list(re.finditer(
-        r'(?m)^[ \t]*(?:async[ \t]+)?def[ \t]+([A-Za-z_]\w*)[ \t]*\(', str(text)
+        r'(?m)^(?:async[ \t]+)?def[ \t]+([A-Za-z_]\w*)[ \t]*\(', str(text)
     ))
     seen = set()
     for match in definitions:
@@ -292,6 +322,23 @@ def truncate_repeated_function_definition(text):
     return None
 
 
+def _prompt_starts_with_bos(prompt, metadata):
+    """Report whether format_chat already placed the GGUF BOS token at index 0."""
+    arch = str(metadata.get('general.architecture', '')).lower()
+    if arch == 'zaya':
+        return True
+    tokens = metadata.get('tokenizer.ggml.tokens', ())
+    bos_id = metadata.get('tokenizer.ggml.bos_token_id')
+    if isinstance(bos_id, int) and 0 <= bos_id < len(tokens):
+        bos_token = str(tokens[bos_id])
+        if bos_token and str(prompt).startswith(bos_token):
+            return True
+    for candidate in ('<|begin_of_text|>', '<s>', '<bos>'):
+        if str(prompt).startswith(candidate):
+            return True
+    return False
+
+
 class GenerationWorker(QObject):
     text = Signal(str)
     answer_revised = Signal(str)
@@ -300,18 +347,19 @@ class GenerationWorker(QObject):
     session_ready = Signal(object)
     done = Signal()
 
-    def __init__(self, path, prompt, settings, stop_event, session=None):
+    def __init__(self, path, prompt, settings, stop_event, session=None, user_request=None):
         super().__init__()
         self.path, self.prompt, self.settings, self.stop_event = path, prompt, settings, stop_event
         self.session = session
+        self.user_request = prompt if user_request is None else user_request
 
     @Slot()
     def run(self):
         emitted = 0
         generated_text = ''
-        # A request for one function should produce one implementation, not a
-        # series of alternative functions until max_new is exhausted.
-        code_only = is_code_only_request(self.prompt) or is_single_function_request(self.prompt)
+        # Check code-only intent on the current user request rather than the
+        # entire multi-turn prompt so earlier function turns don't clip prose.
+        code_only = is_code_only_request(self.user_request) or is_single_function_request(self.user_request)
         try:
             if self.session is None:
                 logging.getLogger(__name__).info('Opening model: %s', self.path)
@@ -322,10 +370,10 @@ class GenerationWorker(QObject):
             model = self.session.model
             english = self.settings.get('language', 'ru') == 'en'
             model_name = str(self.session.gguf.metadata.get('general.name', '')).lower()
-            # ZAYA's official chat template explicitly emits bos_token, while
-            # this GGUF also marks add_bos_token=true. Avoid feeding BOS twice.
-            is_zaya = str(self.session.gguf.metadata.get('general.architecture', '')).lower() == 'zaya'
-            ids = tokenizer.encode(self.prompt, add_bos=False) if is_zaya else tokenizer.encode(self.prompt)
+            # Templates for Llama-3, Mistral and ZAYA explicitly emit bos_token,
+            # while GGUFs may also set add_bos_token=true. Avoid double BOS.
+            has_bos = _prompt_starts_with_bos(self.prompt, self.session.gguf.metadata)
+            ids = tokenizer.encode(self.prompt, add_bos=False) if has_bos else tokenizer.encode(self.prompt)
             self.status.emit(f'Prompt: {len(ids)} tokens' if english else f'Промпт: {len(ids)} токенов')
             generation_start = time.perf_counter()
             logging.getLogger(__name__).info('Generation started; prompt_tokens=%d', len(ids))
@@ -404,10 +452,11 @@ class GenerationWorker(QObject):
 
 class MainWindow(QMainWindow):
     log_message = Signal(str)
+    vulkan_probed = Signal(str)
 
     def __init__(self):
         super().__init__()
-        self.setWindowTitle('LocalAI — custom NumPy GGUF engine')
+        self.setWindowTitle('LocalAI — Go GGUF inference engine')
         self.resize(1000, 760)
         self.model_path = None
         self.metadata = None
@@ -417,6 +466,13 @@ class MainWindow(QMainWindow):
         self.worker = None
         self.thread = None
         self.current_answer = ''
+        self._pending_stream_text = ''
+        self._generation_epoch = 0
+        self._active_epoch = 0
+        self._stream_timer = QTimer(self)
+        self._stream_timer.setSingleShot(True)
+        self._stream_timer.setInterval(30)
+        self._stream_timer.timeout.connect(self._flush_pending_tokens)
         self.settings = QSettings('LocalAI', 'LocalAI')
         self.language = self.settings.value('language', 'ru', type=str)
         if self.language not in ('ru', 'en'):
@@ -528,16 +584,13 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(chat_page, 'Chat')
 
         self.image_page = ImageGenerationPage(self.settings, Path(__file__).resolve().parents[1])
-        vulkan_device = self.image_page.engine.vulkan_device()
-        self.vulkan_future_action.setEnabled(bool(vulkan_device))
-        if not vulkan_device:
-            self.vulkan_future_action.setChecked(False)
-            self.settings.setValue('image_vulkan_enabled', False)
-            self.vulkan_future_action.setToolTip(
-                'Vulkan backend не найден в stable-diffusion.cpp. Генерация остаётся на CPU.'
-            )
-        else:
-            self.vulkan_future_action.setToolTip(f'Доступно устройство: {vulkan_device}. Diffusion и VAE — GPU; текстовые энкодеры — CPU. Полное разделение одного diffusion-графа между CPU и GPU этой версией runtime не поддерживается.')
+        self.vulkan_probed.connect(self._apply_vulkan_probe, Qt.ConnectionType.QueuedConnection)
+        self.vulkan_future_action.setEnabled(False)
+        threading.Thread(
+            target=self._probe_vulkan_async,
+            name='LocalAI-VulkanProbe',
+            daemon=True,
+        ).start()
         self.image_page.status_changed.connect(lambda message: self.status_label.setText(message))
         self.tabs.addTab(self.image_page, 'Генерация изображений')
 
@@ -548,7 +601,7 @@ class MainWindow(QMainWindow):
         self.log_view.setPlaceholderText('Diagnostics, errors and generation status appear here.')
         self.tabs.addTab(self.log_view, 'Console / Logs')
 
-        self.status_label = QLabel('Ready · custom NumPy GGUF inference')
+        self.status_label = QLabel('Ready · Go GGUF inference')
         self.statusBar().addWidget(self.status_label)
         self.apply_language()
 
@@ -639,7 +692,7 @@ class MainWindow(QMainWindow):
         self.stop_button.setText('Stop' if en else 'Стоп')
         self.new_button.setText('New chat' if en else 'Новый чат')
         if self.worker is None:
-            self.status_label.setText('Ready · custom NumPy GGUF inference' if en else 'Готово · собственный движок NumPy GGUF')
+            self.status_label.setText('Ready · Go GGUF inference' if en else 'Готово · движок Go GGUF')
 
     def choose_model(self):
         if self.worker is not None:
@@ -663,9 +716,43 @@ class MainWindow(QMainWindow):
             self.status_label.setText('Модель выбрана; она загрузится при следующей генерации.' if self.language == 'ru' else 'Model selected; it will be loaded for the next generation.')
             logging.getLogger(__name__).info('Selected model: %s', resolved)
 
+    def _probe_vulkan_async(self):
+        try:
+            device = self.image_page.engine.vulkan_device() or ''
+        except Exception:
+            device = ''
+        try:
+            self.vulkan_probed.emit(str(device))
+        except RuntimeError:
+            pass
+
+    @Slot(str)
+    def _apply_vulkan_probe(self, vulkan_device):
+        self.vulkan_future_action.setEnabled(bool(vulkan_device))
+        if not vulkan_device:
+            self.vulkan_future_action.setChecked(False)
+            self.settings.setValue('image_vulkan_enabled', False)
+            self.vulkan_future_action.setToolTip(
+                'Vulkan backend не найден в stable-diffusion.cpp. Генерация остаётся на CPU.'
+            )
+        else:
+            self.vulkan_future_action.setToolTip(
+                f'Доступно устройство: {vulkan_device}. Diffusion и VAE — GPU; текстовые энкодеры — CPU. '
+                'Полное разделение одного diffusion-графа между CPU и GPU этой версией runtime не поддерживается.'
+            )
+
     def new_chat(self):
+        self._generation_epoch += 1
+        self._stream_timer.stop()
+        self._pending_stream_text = ''
         if self.worker is not None:
             self.stop_generation()
+        elif self.session is not None and hasattr(self.session.model, 'reset'):
+            try:
+                self.session.model.reset()
+            except Exception:
+                pass
+        self.current_answer = ''
         self.messages.clear()
         self.chat.clear()
         self.input.clear()
@@ -717,11 +804,19 @@ class MainWindow(QMainWindow):
             logging.getLogger(__name__).exception('Could not prepare prompt')
             return
 
-        self.chat.append(f'You: {content}\nLocalAI: ')
+        # Insert plain text rather than QTextEdit.append() so user code with
+        # angle brackets (e.g. vector<int>, <div>) is never parsed as HTML.
+        self.chat.moveCursor(self.chat.textCursor().MoveOperation.End)
+        prefix_sep = '\n\n' if self.chat.toPlainText() else ''
+        self.chat.insertPlainText(f'{prefix_sep}You: {content}\nLocalAI: ')
+        self.chat.ensureCursorVisible()
 
+        self._generation_epoch += 1
+        epoch = self._generation_epoch
+        self._active_epoch = epoch
         self.thread = QThread(self)
         settings = {'temperature': self.temperature.value(), 'top_p': self.top_p.value(), 'max_new': self.max_new.value(), 'language': self.language}
-        self.worker = GenerationWorker(self.model_path, prompt, settings, self.stop_event, self.session)
+        self.worker = GenerationWorker(self.model_path, prompt, settings, self.stop_event, self.session, user_request=content)
         self.worker.moveToThread(self.thread)
         self.thread.started.connect(self.worker.run)
         self.worker.text.connect(self.append_token, Qt.ConnectionType.QueuedConnection)
@@ -747,16 +842,38 @@ class MainWindow(QMainWindow):
     def append_log(self, message):
         self.log_view.appendPlainText(message)
 
+    @Slot()
+    def _flush_pending_tokens(self):
+        if not self._pending_stream_text:
+            return
+        chunk = self._pending_stream_text
+        self._pending_stream_text = ''
+        self.chat.moveCursor(self.chat.textCursor().MoveOperation.End)
+        self.chat.insertPlainText(chunk)
+        self.chat.ensureCursorVisible()
+
     @Slot(str)
     def append_token(self, text):
+        sender = self.sender()
+        if sender is not None and sender is not self.worker:
+            return
+        if self._active_epoch != self._generation_epoch:
+            return
         self.current_answer += text
-        self.chat.moveCursor(self.chat.textCursor().MoveOperation.End)
-        self.chat.insertPlainText(text)
-        self.chat.ensureCursorVisible()
+        self._pending_stream_text += text
+        if not self._stream_timer.isActive():
+            self._stream_timer.start()
 
     @Slot(str)
     def revise_current_answer(self, text):
         """Replace the streamed tail when generation detects a repeated function."""
+        sender = self.sender()
+        if sender is not None and sender is not self.worker:
+            return
+        if self._active_epoch != self._generation_epoch:
+            return
+        self._stream_timer.stop()
+        self._flush_pending_tokens()
         cursor = self.chat.textCursor()
         cursor.movePosition(cursor.MoveOperation.End)
         if self.current_answer:
@@ -771,19 +888,27 @@ class MainWindow(QMainWindow):
 
     @Slot()
     def generation_finished(self):
-        if self.messages:
-            self.messages.append({'role': 'assistant', 'content': self.current_answer})
+        sender = self.sender()
+        if sender is not None and sender is not self.thread:
+            return
+        if self._active_epoch == self._generation_epoch:
+            self._stream_timer.stop()
+            self._flush_pending_tokens()
+            if self.messages:
+                self.messages.append({'role': 'assistant', 'content': self.current_answer})
         self.worker = None
         self.thread = None
         self.send_button.setEnabled(True)
 
     def closeEvent(self, event):
+        self._stream_timer.stop()
+        self._pending_stream_text = ''
         if hasattr(self, 'image_page'):
             self.image_page.shutdown()
         if self.worker is not None and self.thread is not None and self.thread.isRunning():
             self.stop_event.set()
             self.thread.quit()
-            self.thread.wait()
+            self.thread.wait(3000)
         if self.session is not None:
             self.session.close()
             self.session = None

@@ -4,36 +4,37 @@ import "fmt"
 
 const (
 	preloadReserveMinimum = uint64(4 << 30)
-	preloadThirtyTwoGiB   = uint64(32 << 30)
-	preloadModelLimit32   = uint64(20 << 30)
 )
 
-// PreloadDecisionFor reports whether a file-backed model can be warmed into
-// the system file cache while preserving memory for Windows, the runtime and
-// inference working buffers. The 32 GiB class has an explicit 20 GiB model
-// ceiling; larger-memory systems are limited by currently available RAM.
-func PreloadDecisionFor(totalRAM, availableRAM, modelBytes uint64) (bool, string) {
+// ModelRAMDecisionFor reports whether the complete GGUF can be loaded into
+// process-owned RAM while preserving memory for Windows, the runtime and
+// inference working buffers. The policy uses currently available physical
+// memory rather than an arbitrary model-size ceiling.
+func ModelRAMDecisionFor(totalRAM, availableRAM, modelBytes uint64) (bool, string) {
 	if totalRAM == 0 || availableRAM == 0 {
 		return false, "physical-memory information is unavailable"
 	}
 	if modelBytes == 0 {
 		return false, "model file size is zero"
 	}
-	if totalRAM <= preloadThirtyTwoGiB && modelBytes > preloadModelLimit32 {
-		return false, fmt.Sprintf("model is larger than the 20 GiB preload limit for a 32 GiB system (%.2f GiB)", float64(modelBytes)/(1<<30))
-	}
 	reserve := totalRAM / 16
 	if reserve < preloadReserveMinimum {
 		reserve = preloadReserveMinimum
 	}
 	if availableRAM < modelBytes || availableRAM-modelBytes < reserve {
-		return false, fmt.Sprintf("insufficient available RAM: model %.2f GiB, available %.2f GiB, reserve %.2f GiB", float64(modelBytes)/(1<<30), float64(availableRAM)/(1<<30), float64(reserve)/(1<<30))
+		return false, fmt.Sprintf("insufficient available physical RAM: model %.2f GiB, available %.2f GiB, required reserve %.2f GiB", float64(modelBytes)/(1<<30), float64(availableRAM)/(1<<30), float64(reserve)/(1<<30))
 	}
-	return true, "model fits the preload budget"
+	return true, fmt.Sprintf("model fits in physical RAM with %.2f GiB reserved", float64(reserve)/(1<<30))
 }
 
-// ShouldPreloadModel applies the policy to the current host's physical memory.
+// PreloadDecisionFor is retained for existing callers; new code should use
+// ModelRAMDecisionFor to make the required resident-memory behavior explicit.
+func PreloadDecisionFor(totalRAM, availableRAM, modelBytes uint64) (bool, string) {
+	return ModelRAMDecisionFor(totalRAM, availableRAM, modelBytes)
+}
+
+// ShouldPreloadModel applies the resident-RAM policy to the current host.
 func ShouldPreloadModel(modelBytes uint64) (bool, string) {
 	total, available := memoryStatus()
-	return PreloadDecisionFor(total, available, modelBytes)
+	return ModelRAMDecisionFor(total, available, modelBytes)
 }

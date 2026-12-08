@@ -5,6 +5,7 @@ package nativequant_test
 import (
 	"encoding/binary"
 	"math"
+	"os"
 	"testing"
 
 	"localai/internal/gguf"
@@ -436,5 +437,136 @@ func TestNativeWorkersRespectVerifiedTopologyAndOverride(t *testing.T) {
 	want = min(2, min(capacity, usable))
 	if got := nativequant.NativeWorkers(0); got != want {
 		t.Fatalf("NativeWorkers(0) with LOCALAI_CPU_THREADS=2 is %d, want %d", got, want)
+	}
+}
+
+func TestNativeIntoZeroAllocs(t *testing.T) {
+	if err := nativequant.Status(); err != nil {
+		t.Skipf("native DLL unavailable: %v", err)
+	}
+	raw := make([]byte, 2*34)
+	binary.LittleEndian.PutUint16(raw[0:], 0x3800)
+	binary.LittleEndian.PutUint16(raw[34:], 0x3800)
+	x := make([]float32, 32)
+	dst := make([]float32, 2)
+	if allocs := testing.AllocsPerRun(100, func() {
+		used, err := nativequant.MatVecInto(raw, x, dst, 2, 32, 8, 1)
+		if err != nil || !used {
+			t.Fatalf("MatVecInto: used=%v err=%v", used, err)
+		}
+	}); allocs != 0 {
+		t.Fatalf("MatVecInto AllocsPerRun=%v, want 0", allocs)
+	}
+	vectors := make([]float32, 2*32)
+	nativeOut := make([]float32, 2*2)
+	batchDst := make([]float32, 2*2)
+	if allocs := testing.AllocsPerRun(100, func() {
+		used, err := nativequant.MatMulInto(raw, vectors, 2, 32, 2, 8, 1, nativeOut, batchDst)
+		if err != nil || !used {
+			t.Fatalf("MatMulInto: used=%v err=%v", used, err)
+		}
+	}); allocs != 0 {
+		t.Fatalf("MatMulInto AllocsPerRun=%v, want 0", allocs)
+	}
+	if nativequant.NativeDLLVersion() == "v7" {
+		if allocs := testing.AllocsPerRun(100, func() {
+			used, err := nativequant.MatVecManyInto(raw, vectors, 2, 32, 2, 8, 1, nativeOut, batchDst)
+			if err != nil || !used {
+				t.Fatalf("MatVecManyInto: used=%v err=%v", used, err)
+			}
+		}); allocs != 0 {
+			t.Fatalf("MatVecManyInto AllocsPerRun=%v, want 0", allocs)
+		}
+	}
+}
+
+func TestQuantizedMatVecNumericalAccuracyReport(t *testing.T) {
+	if err := nativequant.Status(); err != nil {
+		t.Skipf("native DLL unavailable: %v", err)
+	}
+	eval := func(label string, raw []byte, rows, cols int, typ uint32, maxRelRMSE float64) {
+		t.Helper()
+		w32, err := gguf.Dequantize(raw, typ, rows*cols)
+		if err != nil {
+			t.Fatal(err)
+		}
+		x := make([]float32, cols)
+		for i := range x {
+			v := float32(math.Sin(float64(i)*0.371) + 0.35*math.Cos(float64(i)*1.13))
+			if i%127 == 0 {
+				v *= 6.5
+			}
+			x[i] = v
+		}
+		got := make([]float32, rows)
+		used, err := nativequant.MatVecInto(raw, x, got, rows, cols, typ, 8)
+		if err != nil || !used {
+			t.Fatalf("%s MatVecInto: used=%v err=%v", label, used, err)
+		}
+		var sumSq, sumRefSq, maxAbs float64
+		for r := 0; r < rows; r++ {
+			var ref64 float64
+			rowOff := r * cols
+			for c := 0; c < cols; c++ {
+				ref64 += float64(w32[rowOff+c]) * float64(x[c])
+			}
+			diff := float64(got[r]) - ref64
+			if math.Abs(diff) > maxAbs {
+				maxAbs = math.Abs(diff)
+			}
+			sumSq += diff * diff
+			sumRefSq += ref64 * ref64
+		}
+		rmse := math.Sqrt(sumSq / float64(rows))
+		relRMSE := rmse / (math.Sqrt(sumRefSq/float64(rows)) + 1e-30)
+		t.Logf("%-28s | typ=%2d (%4dx%4d) | RMSE=%.8f | RelRMSE=%.8f | MaxAbs=%.8f",
+			label, typ, rows, cols, rmse, relRMSE, maxAbs)
+		if relRMSE > maxRelRMSE {
+			t.Fatalf("%s RelRMSE=%.8f exceeds threshold %.8f", label, relRMSE, maxRelRMSE)
+		}
+	}
+
+	makeSyntheticK := func(rows, cols, bpb int) []byte {
+		blocks := cols / 256
+		raw := make([]byte, rows*blocks*bpb)
+		for r := 0; r < rows; r++ {
+			for b := 0; b < blocks; b++ {
+				off := (r*blocks + b) * bpb
+				binary.LittleEndian.PutUint16(raw[off:], 0x2e00)   // d ~ 0.09375
+				binary.LittleEndian.PutUint16(raw[off+2:], 0x2b00) // dm ~ 0.0546875
+				for i := 4; i < bpb; i++ {
+					raw[off+i] = byte((r*31 + b*17 + i*53 + 7) & 0xff)
+				}
+			}
+		}
+		return raw
+	}
+	eval("synthetic.q4_k", makeSyntheticK(256, 4096, 144), 256, 4096, 12, 0.02)
+	eval("synthetic.q5_k", makeSyntheticK(256, 4096, 176), 256, 4096, 13, 0.02)
+
+	if qwenPath := os.Getenv("LOCALAI_TEST_QWEN_GGUF"); qwenPath != "" {
+		g, err := gguf.Open(qwenPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer g.Close()
+		for _, name := range []string{"blk.0.ffn_gate.weight", "blk.0.ffn_down.weight", "blk.1.attn_qkv.weight"} {
+			info, ok := g.Tensors[name]
+			if !ok || len(info.Shape) != 2 {
+				continue
+			}
+			raw, err := g.TensorData(name)
+			if err != nil {
+				continue
+			}
+			rows := int(info.Shape[0])
+			cols := int(info.Shape[1])
+			if rows > 512 {
+				rowBytes := len(raw) / rows
+				rows = 512
+				raw = raw[:rows*rowBytes]
+			}
+			eval(name, raw, rows, cols, info.Type, 0.02)
+		}
 	}
 }

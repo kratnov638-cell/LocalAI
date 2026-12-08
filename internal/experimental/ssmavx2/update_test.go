@@ -68,7 +68,7 @@ func TestUpdateHeadBitwiseParity(t *testing.T) {
 	avx2Probe()
 	rng := rand.New(rand.NewSource(0x53534d))
 	patterns := edgeValues()
-	for _, dims := range [][2]int{{1, 1}, {3, 7}, {7, 8}, {8, 9}, {17, 15}, {32, 16}, {64, 31}, {128, 128}} {
+	for _, dims := range [][2]int{{1, 1}, {3, 7}, {7, 8}, {8, 9}, {17, 15}, {32, 16}, {64, 31}, {64, 32}, {64, 41}, {128, 64}, {128, 128}} {
 		keyDim, valueDim := dims[0], dims[1]
 		t.Run(testName(keyDim, valueDim), func(t *testing.T) {
 			const heads = 3

@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import logging
 import os
+import re
+import secrets
 import threading
 import time
 from pathlib import Path
@@ -111,7 +113,7 @@ class ImageGenerationPage(QWidget):
         self.width = self._spin(64, 2048, 512, 64)
         self.height = self._spin(64, 2048, 512, 64)
         self.steps = self._spin(1, 150, 20, 1)
-        self.seed = self._spin(-1, 2147483647, 42, 1)
+        self.seed = self._spin(-1, 2147483647, -1, 1)
         self.option_labels = [QLabel() for _ in range(4)]
         for label, control in zip(self.option_labels, (self.width, self.height, self.steps, self.seed)):
             options.addWidget(label)
@@ -178,6 +180,7 @@ class ImageGenerationPage(QWidget):
             return
         self._selected_architecture = info.architecture
         is_flux3 = info.architecture == "flux3"
+        is_anima_turbo = info.architecture == "anima" and "turbo" in info.path.name.casefold()
         self.steps.setEnabled(not is_flux3)
         if is_flux3:
             self.steps.setValue(16)
@@ -186,6 +189,14 @@ class ImageGenerationPage(QWidget):
                 "FLUX.3 Klein distilled: CFG 1.0; negative prompt is not used"
                 if self.language == "en" else
                 "FLUX.3 Klein distilled: CFG 1.0, negative prompt не используется"
+            )
+        elif is_anima_turbo:
+            self.steps.setValue(8)
+            self.negative_prompt.setEnabled(False)
+            self.negative_prompt.setPlaceholderText(
+                "Anima Turbo (CFG 1.0): 8 steps recommended; negative prompt is not used"
+                if self.language == "en" else
+                "Anima Turbo (CFG 1.0): рекомендуется 8 шагов, negative prompt не используется"
             )
         else:
             self.negative_prompt.setEnabled(True)
@@ -231,6 +242,11 @@ class ImageGenerationPage(QWidget):
                 "FLUX.3 Klein distilled: CFG 1.0; negative prompt is not used" if en else
                 "FLUX.3 Klein distilled: CFG 1.0, negative prompt не используется"
             )
+        elif self._selected_architecture == "anima" and not self.negative_prompt.isEnabled():
+            self.negative_prompt.setPlaceholderText(
+                "Anima Turbo (CFG 1.0): 8 steps recommended; negative prompt is not used" if en else
+                "Anima Turbo (CFG 1.0): рекомендуется 8 шагов, negative prompt не используется"
+            )
         elif self.negative_prompt.isEnabled():
             self.negative_prompt.setPlaceholderText("Optional negative prompt" if en else "Необязательный negative prompt")
         if self.thread is None:
@@ -241,6 +257,20 @@ class ImageGenerationPage(QWidget):
                 if en else
                 f"Отдельный движок генерации · {backend}. Модель: {model}. Выбирать внешний исполняемый файл не требуется."
             )
+
+    @staticmethod
+    def _build_output_path(output_dir: Path, model_path: Path) -> Path:
+        raw_name = model_path.stem.strip()
+        safe_name = re.sub(r"[^0-9A-Za-zА-Яа-яЁё._-]+", "_", raw_name).strip("._-")
+        if not safe_name:
+            safe_name = "image"
+        stamp = time.strftime("%Y%m%d_%H%M%S")
+        suffix = f"{secrets.randbelow(10000):04d}"
+        candidate = output_dir / f"{safe_name}_{stamp}_{suffix}.png"
+        while candidate.exists():
+            suffix = f"{secrets.randbelow(10000):04d}"
+            candidate = output_dir / f"{safe_name}_{stamp}_{suffix}.png"
+        return candidate
 
     def generate(self):
         if self.thread is not None:
@@ -259,7 +289,7 @@ class ImageGenerationPage(QWidget):
         self.settings.setValue("image_model_path", str(model.resolve()))
         output_dir = self.project_root / "generated_images"
         output_dir.mkdir(parents=True, exist_ok=True)
-        output = output_dir / f"image_{time.strftime('%Y%m%d_%H%M%S')}_{time.time_ns() % 1000000:06d}.png"
+        output = self._build_output_path(output_dir, model)
         options = {
             "negative_prompt": self.negative_prompt.text(),
             "width": self.width.value(), "height": self.height.value(),

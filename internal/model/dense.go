@@ -7,13 +7,30 @@ import (
 	"fmt"
 	"math"
 	"math/rand"
-	"sort"
+	"os"
+	"slices"
 	"strings"
 	"time"
 
 	"localai/internal/gguf"
 	"localai/internal/tokenizer"
 )
+
+type denseLayerNames struct {
+	prefix                           string
+	attnNorm, attnQ, attnK, attnV    string
+	attnQNorm, attnKNorm             string
+	attnOut                          string
+	ffnNorm, ffnGate, ffnUp, ffnDown string
+}
+
+type samplerScratch struct {
+	x       []float32
+	weights []float64
+	heap    []scoredIndex
+	seen    []uint32
+	seenGen uint32
+}
 
 // Dense is a stateful, single-request decoder. Forward/Generate mutate KV
 // caches and the projection scratch below; callers must serialize operations
@@ -29,9 +46,21 @@ type Dense struct {
 	ropeCoefficients                                               *ropeTable
 	attnScores                                                     []float64
 	attnOutput                                                     []float32
+	xScratch                                                       []float32
 	qScratch, kScratch, vScratch                                   []float32
 	attnProjScratch, gateScratch, upScratch, downScratch           []float32
 	residualScratch                                                []float32
+	logitsScratch                                                  []float32
+	embeddingRaw                                                   []byte
+	embeddingDataTried                                             bool
+	embeddingPacked                                                []byte
+	embName, outNormName                                           string
+	hasOutputWeight                                                bool
+	layerNames                                                     []denseLayerNames
+	biasNames                                                      map[string]string
+	seqScratch                                                     denseSequenceScratch
+	sampleScratch                                                  samplerScratch
+	cachedIDs                                                      []int
 	kCache, vCache                                                 [][]float32 // [layer][position][kv_head*head_dim]
 	weights                                                        map[string][]float32
 	lastPrefill                                                    time.Duration
@@ -160,21 +189,71 @@ func NewDense(g *gguf.File, maxSeq int) (*Dense, error) {
 		}
 		d.ropeCoefficients = newRopeTable(d.MaxSeq, inverse, divisor)
 	}
-	if _, ok := g.Tensors["token_embd.weight"]; !ok {
-		if _, ok := g.Tensors["tok_embeddings.weight"]; !ok {
-			return nil, errors.New("missing token embedding tensor")
+	if _, ok := g.Tensors["token_embd.weight"]; ok {
+		d.embName = "token_embd.weight"
+	} else if _, ok := g.Tensors["tok_embeddings.weight"]; ok {
+		d.embName = "tok_embeddings.weight"
+	} else {
+		return nil, errors.New("missing token embedding tensor")
+	}
+	if _, ok := g.Tensors["output_norm.weight"]; ok {
+		d.outNormName = "output_norm.weight"
+	} else if _, ok := g.Tensors["norm.weight"]; ok {
+		d.outNormName = "norm.weight"
+	} else {
+		return nil, errors.New("missing output norm tensor")
+	}
+	_, d.hasOutputWeight = g.Tensors["output.weight"]
+	logitsRows := d.Vocab
+	if d.hasOutputWeight {
+		if t := g.Tensors["output.weight"]; len(t.Shape) == 2 && t.Shape[0] > 0 && t.Shape[0] <= uint64(math.MaxInt) {
+			logitsRows = int(t.Shape[0])
+		}
+	} else if t := g.Tensors[d.embName]; len(t.Shape) == 2 && t.Shape[0] > 0 && t.Shape[0] <= uint64(math.MaxInt) {
+		logitsRows = int(t.Shape[0])
+	}
+	d.biasNames = make(map[string]string)
+	for name := range g.Tensors {
+		if strings.HasSuffix(name, "weight") {
+			bias := strings.TrimSuffix(name, "weight") + "bias"
+			if _, ok := g.Tensors[bias]; ok {
+				d.biasNames[name] = bias
+			}
 		}
 	}
-	if _, ok := g.Tensors["output_norm.weight"]; !ok {
-		if _, ok := g.Tensors["norm.weight"]; !ok {
-			return nil, errors.New("missing output norm tensor")
+	ffnNormSuffix := "ffn_norm.weight"
+	if d.Arch == "qwen3" {
+		ffnNormSuffix = "post_attention_norm.weight"
+	}
+	d.layerNames = make([]denseLayerNames, d.Layers)
+	for i := 0; i < d.Layers; i++ {
+		p := fmt.Sprintf("blk.%d.", i)
+		ln := denseLayerNames{
+			prefix:   p,
+			attnNorm: p + "attn_norm.weight",
+			attnQ:    p + "attn_q.weight",
+			attnK:    p + "attn_k.weight",
+			attnV:    p + "attn_v.weight",
+			attnOut:  p + "attn_output.weight",
+			ffnNorm:  p + ffnNormSuffix,
+			ffnGate:  p + "ffn_gate.weight",
+			ffnUp:    p + "ffn_up.weight",
+			ffnDown:  p + "ffn_down.weight",
 		}
+		if _, ok := g.Tensors[p+"attn_q_norm.weight"]; ok {
+			ln.attnQNorm = p + "attn_q_norm.weight"
+		}
+		if _, ok := g.Tensors[p+"attn_k_norm.weight"]; ok {
+			ln.attnKNorm = p + "attn_k_norm.weight"
+		}
+		d.layerNames[i] = ln
 	}
 	d.kCache = make([][]float32, d.Layers)
 	d.vCache = make([][]float32, d.Layers)
 	d.attnScores = make([]float64, maxSeq)
 	d.attnOutput = make([]float32, d.Dim)
 	cacheWidth := d.KVHeads * d.HeadDim
+	d.xScratch = make([]float32, d.Dim)
 	d.qScratch = make([]float32, d.Dim)
 	d.kScratch = make([]float32, cacheWidth)
 	d.vScratch = make([]float32, cacheWidth)
@@ -183,6 +262,7 @@ func NewDense(g *gguf.File, maxSeq int) (*Dense, error) {
 	d.upScratch = make([]float32, d.FFN)
 	d.downScratch = make([]float32, d.Dim)
 	d.residualScratch = make([]float32, d.Dim)
+	d.logitsScratch = make([]float32, logitsRows)
 	for i := 0; i < d.Layers; i++ {
 		d.kCache[i] = make([]float32, maxSeq*cacheWidth)
 		d.vCache[i] = make([]float32, maxSeq*cacheWidth)
@@ -224,29 +304,81 @@ func (d *Dense) weight(name string) ([]float32, error) {
 	d.weights[name] = w
 	return w, nil
 }
-func (d *Dense) row(name string, row int) ([]float32, error) {
+func (d *Dense) embeddingRowBytes(name string, row int) ([]byte, uint32, int, error) {
 	t, ok := d.GGUF.Tensors[name]
 	if !ok {
-		return nil, fmt.Errorf("missing tensor %q", name)
+		return nil, 0, 0, fmt.Errorf("missing tensor %q", name)
 	}
 	if len(t.Shape) != 2 || row < 0 || uint64(row) >= t.Shape[0] {
-		return nil, fmt.Errorf("%s: invalid embedding row %d", name, row)
+		return nil, 0, 0, fmt.Errorf("%s: invalid embedding row %d", name, row)
 	}
 	block, bpb, e := gguf.BlockLayout(t.Type)
 	if e != nil {
-		return nil, e
+		return nil, 0, 0, e
 	}
 	cols := t.Shape[1]
-	if cols%block != 0 {
-		return nil, fmt.Errorf("%s: row width not block aligned", name)
+	if cols%block != 0 || cols > uint64(math.MaxInt) {
+		return nil, 0, 0, fmt.Errorf("%s: row width not block aligned", name)
 	}
-	n := cols / block * bpb
-	raw := make([]byte, int(n))
-	if e = d.GGUF.ReadAt(name, uint64(row)*n, raw); e != nil {
-		return nil, e
+	rowBytes := cols / block * bpb
+	if !d.embeddingDataTried && name == d.embName {
+		raw, err := d.GGUF.TensorData(name)
+		if err != nil {
+			return nil, 0, 0, err
+		}
+		d.embeddingRaw = raw
+		d.embeddingDataTried = true
 	}
-	return gguf.Dequantize(raw, t.Type, int(cols))
+	start := uint64(row) * rowBytes
+	if start > t.Bytes || rowBytes > t.Bytes-start || rowBytes > uint64(math.MaxInt) {
+		return nil, 0, 0, fmt.Errorf("%s: invalid embedding row %d", name, row)
+	}
+	if name == d.embName && len(d.embeddingRaw) > 0 {
+		if start > uint64(len(d.embeddingRaw)) || rowBytes > uint64(len(d.embeddingRaw))-start {
+			return nil, 0, 0, fmt.Errorf("%s: mapped embedding row %d out of range", name, row)
+		}
+		return d.embeddingRaw[int(start) : int(start)+int(rowBytes)], t.Type, int(cols), nil
+	}
+	if cap(d.embeddingPacked) < int(rowBytes) {
+		d.embeddingPacked = make([]byte, int(rowBytes))
+	}
+	raw := d.embeddingPacked[:int(rowBytes)]
+	if e = d.GGUF.ReadAt(name, start, raw); e != nil {
+		return nil, 0, 0, e
+	}
+	return raw, t.Type, int(cols), nil
 }
+
+func (d *Dense) row(name string, row int) ([]float32, error) {
+	raw, typ, cols, err := d.embeddingRowBytes(name, row)
+	if err != nil {
+		return nil, err
+	}
+	return gguf.Dequantize(raw, typ, cols)
+}
+
+func (d *Dense) rowInto(name string, row int, dst []float32) error {
+	raw, typ, cols, err := d.embeddingRowBytes(name, row)
+	if err != nil {
+		return err
+	}
+	if len(dst) != cols {
+		return fmt.Errorf("%s: destination width %d, expected %d", name, len(dst), cols)
+	}
+	return gguf.DequantizeInto(raw, typ, dst)
+}
+
+func (d *Dense) biasName(name string) string {
+	if d.biasNames != nil {
+		return d.biasNames[name]
+	}
+	bias := strings.TrimSuffix(name, "weight") + "bias"
+	if _, ok := d.GGUF.Tensors[bias]; ok {
+		return bias
+	}
+	return ""
+}
+
 func (d *Dense) matvec(name string, x []float32) ([]float32, error) {
 	t, ok := d.GGUF.Tensors[name]
 	if !ok {
@@ -276,8 +408,7 @@ func (d *Dense) matvecInto(name string, x, dst []float32) error {
 	if e := d.GGUF.MatVecInto(name, x, 0, dst); e != nil {
 		return e
 	}
-	bias := strings.TrimSuffix(name, "weight") + "bias"
-	if _, ok := d.GGUF.Tensors[bias]; ok {
+	if bias := d.biasName(name); bias != "" {
 		b, e := d.weight(bias)
 		if e != nil {
 			return e
@@ -297,6 +428,21 @@ func rms(x, w []float32, eps float64) ([]float32, error) {
 		return nil, err
 	}
 	return out, nil
+}
+
+func rmsInto(x, w []float32, eps float64, dst []float32) error {
+	if len(x) != len(w) || len(x) == 0 || len(dst) != len(x) {
+		return errors.New("RMSNorm shape mismatch")
+	}
+	var sum float64
+	for _, v := range x {
+		sum += float64(v) * float64(v)
+	}
+	scale := 1 / math.Sqrt(sum/float64(len(x))+eps)
+	for i := range x {
+		dst[i] = float32(float64(x[i]) * scale * float64(w[i]))
+	}
+	return nil
 }
 
 func rmsInPlace(x, w []float32, eps float64) error {
@@ -366,28 +512,47 @@ func (d *Dense) applyRopeHead(x []float32, position int) {
 }
 
 func (d *Dense) Forward(token, position int) ([]float32, error) {
+	logits, err := d.forward(token, position, true)
+	if err != nil {
+		return nil, err
+	}
+	return append([]float32(nil), logits...), nil
+}
+
+func (d *Dense) forward(token, position int, computeLogits bool) ([]float32, error) {
 	if position < 0 || position >= d.MaxSeq {
 		return nil, fmt.Errorf("position %d outside context [0,%d)", position, d.MaxSeq)
 	}
-	emb, e := d.find("token_embd.weight", "tok_embeddings.weight")
-	if e != nil {
-		return nil, e
+	if position == 0 && len(d.cachedIDs) > 0 {
+		d.cachedIDs = d.cachedIDs[:0]
 	}
-	x, e := d.row(emb, token)
-	if e != nil {
+	prevLen := len(d.cachedIDs)
+	wasSequential := position == prevLen
+	d.cachedIDs = d.cachedIDs[:0]
+	emb := d.embName
+	if emb == "" {
+		var e error
+		emb, e = d.find("token_embd.weight", "tok_embeddings.weight")
+		if e != nil {
+			return nil, e
+		}
+	}
+	x := d.xScratch
+	if len(x) != d.Dim {
+		x = make([]float32, d.Dim)
+		d.xScratch = x
+	}
+	if e := d.rowInto(emb, token, x); e != nil {
 		return nil, e
 	}
 	group := d.Heads / d.KVHeads
 	kvWidth := d.KVHeads * d.HeadDim
+	invSqrtHead := 1 / math.Sqrt(float64(d.HeadDim))
 	for layer := 0; layer < d.Layers; layer++ {
-		p := fmt.Sprintf("blk.%d.", layer)
+		ln := d.layerNames[layer]
 		pre := d.residualScratch
 		copy(pre, x)
-		an, e := d.find(p + "attn_norm.weight")
-		if e != nil {
-			return nil, e
-		}
-		nw, e := d.weight(an)
+		nw, e := d.weight(ln.attnNorm)
 		if e != nil {
 			return nil, e
 		}
@@ -395,57 +560,40 @@ func (d *Dense) Forward(token, position int) ([]float32, error) {
 		if e = rmsInPlace(h, nw, d.Epsilon); e != nil {
 			return nil, e
 		}
-		qn, e := d.find(p + "attn_q.weight")
-		if e != nil {
-			return nil, e
-		}
-		kn, e := d.find(p + "attn_k.weight")
-		if e != nil {
-			return nil, e
-		}
-		vn, e := d.find(p + "attn_v.weight")
-		if e != nil {
-			return nil, e
-		}
 		q := d.qScratch
-		if e = d.matvecInto(qn, h, q); e != nil {
+		if e = d.matvecInto(ln.attnQ, h, q); e != nil {
 			return nil, e
 		}
 		k := d.kScratch
-		if e = d.matvecInto(kn, h, k); e != nil {
+		if e = d.matvecInto(ln.attnK, h, k); e != nil {
 			return nil, e
 		}
 		v := d.vScratch
-		if e = d.matvecInto(vn, h, v); e != nil {
+		if e = d.matvecInto(ln.attnV, h, v); e != nil {
 			return nil, e
 		}
-		if qnrm, ok := d.GGUF.Tensors[p+"attn_q_norm.weight"]; ok {
-			_ = qnrm
-			w, e := d.weight(p + "attn_q_norm.weight")
+		if ln.attnQNorm != "" {
+			w, e := d.weight(ln.attnQNorm)
 			if e != nil {
 				return nil, e
 			}
 			for head := 0; head < d.Heads; head++ {
 				start := head * d.HeadDim
-				z, e := rms(q[start:start+d.HeadDim], w, d.Epsilon)
-				if e != nil {
+				if e := rmsInPlace(q[start:start+d.HeadDim], w, d.Epsilon); e != nil {
 					return nil, e
 				}
-				copy(q[start:start+d.HeadDim], z)
 			}
 		}
-		if _, ok := d.GGUF.Tensors[p+"attn_k_norm.weight"]; ok {
-			w, e := d.weight(p + "attn_k_norm.weight")
+		if ln.attnKNorm != "" {
+			w, e := d.weight(ln.attnKNorm)
 			if e != nil {
 				return nil, e
 			}
 			for head := 0; head < d.KVHeads; head++ {
 				start := head * d.HeadDim
-				z, e := rms(k[start:start+d.HeadDim], w, d.Epsilon)
-				if e != nil {
+				if e := rmsInPlace(k[start:start+d.HeadDim], w, d.Epsilon); e != nil {
 					return nil, e
 				}
-				copy(k[start:start+d.HeadDim], z)
 			}
 		}
 		for head := 0; head < d.Heads; head++ {
@@ -457,12 +605,20 @@ func (d *Dense) Forward(token, position int) ([]float32, error) {
 		cacheOff := position * kvWidth
 		copy(d.kCache[layer][cacheOff:cacheOff+kvWidth], k)
 		copy(d.vCache[layer][cacheOff:cacheOff+kvWidth], v)
+		if !computeLogits && layer == d.Layers-1 {
+			if wasSequential {
+				d.cachedIDs = append(d.cachedIDs[:prevLen], token)
+			}
+			return nil, nil
+		}
 		start := 0
 		if d.SlidingWindow > 0 && position+1 > d.SlidingWindow {
 			start = position + 1 - d.SlidingWindow
 		}
 		att := d.attnOutput
 		clear(att)
+		kLayer := d.kCache[layer]
+		vLayer := d.vCache[layer]
 		for head := 0; head < d.Heads; head++ {
 			kvh := head / group
 			qhead := q[head*d.HeadDim : (head+1)*d.HeadDim]
@@ -472,11 +628,12 @@ func (d *Dense) Forward(token, position int) ([]float32, error) {
 				base := pos*kvWidth + kvh*d.HeadDim
 				var dot float64
 				for j := 0; j < d.HeadDim; j++ {
-					dot += float64(qhead[j]) * float64(d.kCache[layer][base+j])
+					dot += float64(qhead[j]) * float64(kLayer[base+j])
 				}
-				scores[pos-start] = dot / math.Sqrt(float64(d.HeadDim))
-				if scores[pos-start] > maxScore {
-					maxScore = scores[pos-start]
+				s := dot * invSqrtHead
+				scores[pos-start] = s
+				if s > maxScore {
+					maxScore = s
 				}
 			}
 			var total float64
@@ -484,34 +641,23 @@ func (d *Dense) Forward(token, position int) ([]float32, error) {
 				scores[i] = math.Exp(scores[i] - maxScore)
 				total += scores[i]
 			}
+			attHead := att[head*d.HeadDim : (head+1)*d.HeadDim]
 			for pos := start; pos <= position; pos++ {
 				prob := float32(scores[pos-start] / total)
 				base := pos*kvWidth + kvh*d.HeadDim
 				for j := 0; j < d.HeadDim; j++ {
-					att[head*d.HeadDim+j] += prob * d.vCache[layer][base+j]
+					attHead[j] += prob * vLayer[base+j]
 				}
 			}
 		}
-		on, e := d.find(p + "attn_output.weight")
-		if e != nil {
-			return nil, e
-		}
 		ao := d.attnProjScratch
-		if e = d.matvecInto(on, att, ao); e != nil {
+		if e := d.matvecInto(ln.attnOut, att, ao); e != nil {
 			return nil, e
 		}
 		for i := range x {
 			x[i] = pre[i] + ao[i]
 		}
-		ffnName := "ffn_norm.weight"
-		if d.Arch == "qwen3" {
-			ffnName = "post_attention_norm.weight"
-		}
-		fn, e := d.find(p + ffnName)
-		if e != nil {
-			return nil, e
-		}
-		fw, e := d.weight(fn)
+		fw, e := d.weight(ln.ffnNorm)
 		if e != nil {
 			return nil, e
 		}
@@ -520,59 +666,67 @@ func (d *Dense) Forward(token, position int) ([]float32, error) {
 			return nil, e
 		}
 		h = x
-		gn, e := d.find(p + "ffn_gate.weight")
-		if e != nil {
-			return nil, e
-		}
-		un, e := d.find(p + "ffn_up.weight")
-		if e != nil {
-			return nil, e
-		}
-		dn, e := d.find(p + "ffn_down.weight")
-		if e != nil {
-			return nil, e
-		}
 		gate := d.gateScratch
-		if e = d.matvecInto(gn, h, gate); e != nil {
+		if e = d.matvecInto(ln.ffnGate, h, gate); e != nil {
 			return nil, e
 		}
 		up := d.upScratch
-		if e = d.matvecInto(un, h, up); e != nil {
+		if e = d.matvecInto(ln.ffnUp, h, up); e != nil {
 			return nil, e
 		}
 		for i := range gate {
 			gate[i] = gate[i] * sigmoid(gate[i]) * up[i]
 		}
 		down := d.downScratch
-		if e = d.matvecInto(dn, gate, down); e != nil {
+		if e = d.matvecInto(ln.ffnDown, gate, down); e != nil {
 			return nil, e
 		}
 		for i := range x {
 			x[i] = pre[i] + down[i]
 		}
 	}
-	outName, e := d.find("output_norm.weight", "norm.weight")
-	if e != nil {
-		return nil, e
-	}
-	ow, e := d.weight(outName)
+	ow, e := d.weight(d.outNormName)
 	if e != nil {
 		return nil, e
 	}
 	if e = rmsInPlace(x, ow, d.Epsilon); e != nil {
 		return nil, e
 	}
-	head, ok := d.GGUF.Tensors["output.weight"]
-	if ok {
-		_ = head
-		return d.matvec("output.weight", x)
+	outName := emb
+	if d.hasOutputWeight {
+		outName = "output.weight"
 	}
-	return d.GGUF.MatVec(emb, x, 0)
+	t := d.GGUF.Tensors[outName]
+	rows := int(t.Shape[0])
+	if cap(d.logitsScratch) < rows {
+		d.logitsScratch = make([]float32, rows)
+	}
+	dst := d.logitsScratch[:rows]
+	if d.hasOutputWeight {
+		if err := d.matvecInto("output.weight", x, dst); err != nil {
+			return nil, err
+		}
+		if wasSequential {
+			d.cachedIDs = append(d.cachedIDs[:prevLen], token)
+		}
+		return dst, nil
+	}
+	if err := d.GGUF.MatVecInto(emb, x, 0, dst); err != nil {
+		return nil, err
+	}
+	if wasSequential {
+		d.cachedIDs = append(d.cachedIDs[:prevLen], token)
+	}
+	return dst, nil
 }
 
 func (d *Dense) Reset() {
 	// New tokens overwrite their slots before attention reads them. Do not
-	// zero hundreds of MiB of KV cache on every chat turn.
+	// zero hundreds of MiB of KV cache on every chat turn; dropping cachedIDs
+	// is sufficient to force fresh KV writes from position 0.
+	d.lastPrefill = 0
+	d.lastGenerated = 0
+	d.cachedIDs = d.cachedIDs[:0]
 }
 
 type scoredIndex struct {
@@ -583,10 +737,19 @@ type scoredIndex struct {
 // topCandidates uses a bounded min-heap instead of sorting the full 250k
 // vocabulary for every generated token.
 func topCandidates(x []float32, k int) []scoredIndex {
+	return topCandidatesInto(x, k, nil)
+}
+
+func topCandidatesInto(x []float32, k int, buf []scoredIndex) []scoredIndex {
 	if k > len(x) {
 		k = len(x)
 	}
-	h := make([]scoredIndex, 0, k)
+	var h []scoredIndex
+	if cap(buf) >= k {
+		h = buf[:0]
+	} else {
+		h = make([]scoredIndex, 0, k)
+	}
 	less := func(a, b scoredIndex) bool { return a.score < b.score }
 	for i, score := range x {
 		item := scoredIndex{i, score}
@@ -624,11 +787,23 @@ func topCandidates(x []float32, k int) []scoredIndex {
 			j = small
 		}
 	}
-	sort.Slice(h, func(i, j int) bool { return h[i].score > h[j].score })
+	slices.SortFunc(h, func(a, b scoredIndex) int {
+		if a.score > b.score {
+			return -1
+		}
+		if a.score < b.score {
+			return 1
+		}
+		return 0
+	})
 	return h
 }
 
 func sample(logits []float32, history []int, temperature, topP, repetition float64, topK int, exempt map[int]bool, rng *rand.Rand) (int, error) {
+	return sampleWithScratch(logits, history, temperature, topP, repetition, topK, exempt, rng, nil)
+}
+
+func sampleWithScratch(logits []float32, history []int, temperature, topP, repetition float64, topK int, exempt map[int]bool, rng *rand.Rand, scratch *samplerScratch) (int, error) {
 	if len(logits) == 0 {
 		return 0, errors.New("empty logits")
 	}
@@ -650,43 +825,80 @@ func sample(logits []float32, history []int, temperature, topP, repetition float
 		}
 		return best, nil
 	}
-	x := append([]float32(nil), logits...)
+	var x []float32
+	if scratch != nil {
+		if cap(scratch.x) < len(logits) {
+			scratch.x = make([]float32, len(logits))
+		}
+		x = scratch.x[:len(logits)]
+		copy(x, logits)
+	} else {
+		x = append([]float32(nil), logits...)
+	}
 	for _, value := range x {
 		if math.IsNaN(float64(value)) || math.IsInf(float64(value), 0) {
 			return 0, errors.New("model produced non-finite logits")
 		}
 	}
-	seen := map[int]bool{}
-	for _, id := range history {
-		if seen[id] || exempt[id] {
-			continue
-		}
-		seen[id] = true
-		if id >= 0 && id < len(x) {
-			if x[id] < 0 {
-				x[id] *= float32(repetition)
-			} else {
-				x[id] /= float32(repetition)
+	if repetition != 1 && len(history) > 0 {
+		var seen []uint32
+		var gen uint32
+		if scratch != nil {
+			if cap(scratch.seen) < len(x) {
+				scratch.seen = make([]uint32, len(x))
+				scratch.seenGen = 0
 			}
+			seen = scratch.seen[:len(x)]
+			scratch.seenGen++
+			if scratch.seenGen == 0 {
+				clear(seen)
+				scratch.seenGen = 1
+			}
+			gen = scratch.seenGen
+		} else {
+			seen = make([]uint32, len(x))
+			gen = 1
+		}
+		rep32 := float32(repetition)
+		for _, id := range history {
+			if id < 0 || id >= len(x) || seen[id] == gen || exempt[id] {
+				continue
+			}
+			seen[id] = gen
+			if x[id] < 0 {
+				x[id] *= rep32
+			} else {
+				x[id] /= rep32
+			}
+		}
+	}
+	best := 0
+	for i := 1; i < len(x); i++ {
+		if x[i] > x[best] {
+			best = i
 		}
 	}
 	if temperature <= 0 {
-		best := 0
-		for i := 1; i < len(x); i++ {
-			if x[i] > x[best] {
-				best = i
-			}
-		}
 		return best, nil
 	}
-	for i := range x {
-		x[i] /= float32(temperature)
-	}
+	temp32 := float32(temperature)
+	overflow := temp32 <= 0 || math.IsNaN(float64(temp32)) || math.IsInf(float64(temp32), 0)
 	maxLogit := float32(math.Inf(-1))
-	for _, v := range x {
-		if v > maxLogit {
-			maxLogit = v
+	if !overflow {
+		for i := range x {
+			v := x[i] / temp32
+			if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) {
+				overflow = true
+				break
+			}
+			x[i] = v
+			if v > maxLogit {
+				maxLogit = v
+			}
 		}
+	}
+	if overflow {
+		return best, nil
 	}
 	// With topK enabled, only the selected candidates participate in the
 	// denominator and draw. Avoid allocating/exp()'ing the entire vocabulary.
@@ -694,7 +906,15 @@ func sample(logits []float32, history []int, temperature, topP, repetition float
 	// needs the total probability mass, and unrestricted sampling needs all
 	// weights in vocabulary order.
 	if topK == 0 {
-		weights := make([]float64, len(x))
+		var weights []float64
+		if scratch != nil {
+			if cap(scratch.weights) < len(x) {
+				scratch.weights = make([]float64, len(x))
+			}
+			weights = scratch.weights[:len(x)]
+		} else {
+			weights = make([]float64, len(x))
+		}
 		var total float64
 		for i, v := range x {
 			weights[i] = math.Exp(float64(v - maxLogit))
@@ -716,7 +936,14 @@ func sample(logits []float32, history []int, temperature, topP, repetition float
 		}
 		var candidates []scoredIndex
 		for {
-			candidates = topCandidates(x, k)
+			var buf []scoredIndex
+			if scratch != nil {
+				if cap(scratch.heap) < k {
+					scratch.heap = make([]scoredIndex, k)
+				}
+				buf = scratch.heap[:0]
+			}
+			candidates = topCandidatesInto(x, k, buf)
 			var mass float64
 			for _, c := range candidates {
 				mass += weights[c.index]
@@ -759,8 +986,23 @@ func sample(logits []float32, history []int, temperature, topP, repetition float
 	if k > len(x) {
 		k = len(x)
 	}
-	candidates := topCandidates(x, k)
-	weights := make([]float64, len(candidates))
+	var heapBuf []scoredIndex
+	if scratch != nil {
+		if cap(scratch.heap) < k {
+			scratch.heap = make([]scoredIndex, k)
+		}
+		heapBuf = scratch.heap[:0]
+	}
+	candidates := topCandidatesInto(x, k, heapBuf)
+	var weights []float64
+	if scratch != nil {
+		if cap(scratch.weights) < len(candidates) {
+			scratch.weights = make([]float64, len(candidates))
+		}
+		weights = scratch.weights[:len(candidates)]
+	} else {
+		weights = make([]float64, len(candidates))
+	}
 	var denominator float64
 	for i, c := range candidates {
 		weights[i] = math.Exp(float64(x[c.index] - maxLogit))
@@ -799,36 +1041,48 @@ func (d *Dense) Generate(ctx context.Context, prompt []int, tok *tokenizer.Token
 	if maxNew < 0 {
 		return errors.New("max_new cannot be negative")
 	}
-	d.Reset()
 	ids := append([]int(nil), prompt...)
 	if len(ids) == 0 {
 		ids = []int{tok.BOS}
 	}
+	trimmed := false
 	if len(ids) > d.MaxSeq {
 		ids = ids[len(ids)-d.MaxSeq:]
+		trimmed = true
+	}
+	startPos := 0
+	if !trimmed && os.Getenv("LOCALAI_DISABLE_PREFIX_CACHE") != "1" {
+		if prefix := commonPrefixLen(d.cachedIDs, ids); prefix > 0 && prefix < len(ids) {
+			d.cachedIDs = d.cachedIDs[:prefix]
+			startPos = prefix
+		}
+	}
+	if startPos == 0 {
+		d.Reset()
 	}
 	started := time.Now()
 	var logits []float32
 	var err error
-	if d.Arch == "llama" && (d.RopeScaling == "none" || d.RopeScaling == "") && d.RopeFactor <= 1 {
-		logits, err = d.ForwardSequence(ids, ctx)
+	suffix := ids[startPos:]
+	if len(suffix) > 1 {
+		logits, err = d.forwardSequenceAt(suffix, startPos, ctx)
 		if err != nil {
-			if errors.Is(err, context.Canceled) {
+			d.Reset()
+			if ctx.Err() != nil {
 				return nil
 			}
 			return err
 		}
 	} else {
-		for pos, id := range ids {
-			select {
-			case <-ctx.Done():
-				return nil
-			default:
-			}
-			logits, err = d.Forward(id, pos)
-			if err != nil {
-				return err
-			}
+		select {
+		case <-ctx.Done():
+			return nil
+		default:
+		}
+		logits, err = d.forward(suffix[0], startPos, true)
+		if err != nil {
+			d.Reset()
+			return err
 		}
 	}
 	d.lastPrefill = time.Since(started)
@@ -846,9 +1100,13 @@ func (d *Dense) Generate(ctx context.Context, prompt []int, tok *tokenizer.Token
 		default:
 		}
 		if len(ids) >= d.MaxSeq {
+			tail := decoder.Flush()
+			if tail != "" {
+				emit(tail)
+			}
 			return nil
 		}
-		next, e := sample(logits, ids, temperature, topP, repetition, topK, tok.StopIDs, rng)
+		next, e := sampleWithScratch(logits, ids, temperature, topP, repetition, topK, tok.StopIDs, rng, &d.sampleScratch)
 		if e != nil {
 			return e
 		}
@@ -872,7 +1130,7 @@ func (d *Dense) Generate(ctx context.Context, prompt []int, tok *tokenizer.Token
 			}
 			return nil
 		}
-		logits, err = d.Forward(next, len(ids)-1)
+		logits, err = d.forward(next, len(ids)-1, true)
 		if err != nil {
 			return err
 		}

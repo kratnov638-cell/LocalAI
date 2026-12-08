@@ -44,6 +44,8 @@ func main() {
 			"native_compatible":       profile.NativeCompatible(),
 			"native_enabled":          nativeErr == nil,
 			"native_dll_version":      nativequant.NativeDLLVersion(),
+			"native_kernel":           nativequant.NativeKernelBuild(),
+			"native_dll_path":         nativequant.NativeDLLPath(),
 			"native_max_threads":      nativequant.NativeMaxThreads(),
 			"native_processor_groups": nativequant.NativeProcessorGroups(),
 		}
@@ -514,6 +516,9 @@ func main() {
 			os.Exit(1)
 		}
 		run := func() (time.Duration, time.Duration, int, uint64, uint64, error) {
+			if r, ok := m.(interface{ Reset() }); ok {
+				r.Reset()
+			}
 			var before, after runtime.MemStats
 			runtime.ReadMemStats(&before)
 			started := time.Now()

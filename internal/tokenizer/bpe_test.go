@@ -117,3 +117,40 @@ func TestLlamaSentencePieceByteFallbackStreaming(t *testing.T) {
 		t.Fatalf("stream decode=%q ids=%v", got, ids)
 	}
 }
+
+func TestSecondaryStopTokensAndNormalAngleBracketCodeTokens(t *testing.T) {
+	// Token types: 1=NORMAL, 3=CONTROL. "<div>" and "<>" are NORMAL BPE tokens
+	// and must not be hijacked as Special tokens; secondary EOS/EOT tokens must
+	// all be registered in StopIDs.
+	meta := map[string]any{
+		"tokenizer.ggml.tokens": []any{
+			"<|im_end|>", "<|endoftext|>", "<|end_of_text|>", "<eos>", "<div>", "Ġ<>",
+		},
+		"tokenizer.ggml.token_type": []any{
+			int32(3), int32(3), int32(3), int32(3), int32(1), int32(1),
+		},
+		"tokenizer.ggml.merges":       []any{},
+		"tokenizer.ggml.pre":          "qwen2",
+		"tokenizer.ggml.eos_token_id": uint32(0),
+	}
+	tok, err := New(meta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stopID := range []int{0, 1, 2, 3} {
+		if !tok.StopIDs[stopID] {
+			t.Fatalf("expected token %d (%q) in StopIDs, got %v", stopID, tok.Tokens[stopID], tok.StopIDs)
+		}
+	}
+	if tok.isSpecial("<div>") || tok.isSpecial("Ġ<>") {
+		t.Fatalf("normal code/HTML tokens were misclassified as special: %+v", tok.Special)
+	}
+	if got := tok.Decode([]int{4, 5}); got != "<div> <>" {
+		t.Fatalf("Decode([<div>, Ġ<>]) = %q, want %q", got, "<div> <>")
+	}
+	dec := tok.NewDecoder()
+	streamed := tok.DecodeToken(4, dec) + tok.DecodeToken(5, dec) + dec.Flush()
+	if streamed != "<div> <>" {
+		t.Fatalf("streamed DecodeToken = %q, want %q", streamed, "<div> <>")
+	}
+}

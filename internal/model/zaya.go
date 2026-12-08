@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"math/rand"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -25,10 +26,25 @@ type Zaya struct {
 	Epsilon, RopeBase                                                 float64
 	MaxSeq                                                            int
 	ropeCoefficients                                                  *ropeTable
+	layerPrefixes                                                     []string
+	biasNames                                                         map[string]string
+	hasLayerEDA                                                       []bool
+	embeddingRaw                                                      []byte
+	embeddingDataTried                                                bool
+	embeddingPacked                                                   []byte
+	hiddenScratch, residualScratch, normScratch                       []float32
 	attnScores                                                        []float64
 	attnOutput                                                        []float32
 	ccaRaw, ccaPrevDepth, ccaCurDepth, ccaGrouped                     []float32
 	ccaQRes, ccaKRes, ccaQ, ccaK                                      []float32
+	moeRouterScratch, moeGateScratch                                  []float32
+	moeRouterState                                                    [2][]float32
+	moeLogitsScratch, moeProbsScratch                                 []float32
+	moeExpertGateUp, moeExpertInner                                   []float32
+	logitsScratch                                                     []float32
+	sampleScratch                                                     samplerScratch
+	cachedIDs, ckptIDs                                                []int
+	ckptConv, ckptPrevHidden                                          []float32
 	lastPrefill                                                       time.Duration
 	lastGenerated                                                     int
 	kCache, vCache                                                    []float32 // [layer][position][kv_head][head_dim]
@@ -105,6 +121,9 @@ func NewZaya(g *gguf.File, maxSeq int) (*Zaya, error) {
 	}
 	z.kCache = make([]float32, z.Layers*maxSeq*z.KVHeads*z.HeadDim)
 	z.vCache = make([]float32, len(z.kCache))
+	z.hiddenScratch = make([]float32, z.Dim)
+	z.residualScratch = make([]float32, z.Dim)
+	z.normScratch = make([]float32, z.Dim)
 	z.attnScores = make([]float64, maxSeq)
 	z.attnOutput = make([]float32, 1024)
 	z.ccaRaw = make([]float32, 1280)
@@ -115,10 +134,34 @@ func NewZaya(g *gguf.File, maxSeq int) (*Zaya, error) {
 	z.ccaKRes = make([]float32, 256)
 	z.ccaQ = make([]float32, 1024)
 	z.ccaK = make([]float32, 256)
+	z.moeRouterScratch = make([]float32, 256)
+	z.moeGateScratch = make([]float32, 256)
+	z.moeRouterState[0] = make([]float32, 256)
+	z.moeRouterState[1] = make([]float32, 256)
+	z.moeLogitsScratch = make([]float32, z.Experts+1)
+	z.moeProbsScratch = make([]float32, z.Experts+1)
+	z.moeExpertGateUp = make([]float32, 2*z.Dim)
+	z.moeExpertInner = make([]float32, z.Dim)
+	if emb := g.Tensors["token_embd.weight"]; len(emb.Shape) == 2 && emb.Shape[0] > 0 && emb.Shape[0] <= uint64(math.MaxInt) {
+		z.logitsScratch = make([]float32, int(emb.Shape[0]))
+	}
 	z.convState = make([]float32, z.Layers*2*(z.Heads*z.HeadDim+z.KVHeads*z.HeadDim))
 	z.prevHidden = make([]float32, z.Layers*z.Dim)
+	z.layerPrefixes = make([]string, z.Layers)
+	z.hasLayerEDA = make([]bool, z.Layers)
+	z.biasNames = make(map[string]string)
+	for name := range g.Tensors {
+		if strings.HasSuffix(name, "weight") {
+			bias := strings.TrimSuffix(name, "weight") + "bias"
+			if _, ok := g.Tensors[bias]; ok {
+				z.biasNames[name] = bias
+			}
+		}
+	}
 	for layer := 0; layer < z.Layers; layer++ {
 		p := fmt.Sprintf("blk.%d.", layer)
+		z.layerPrefixes[layer] = p
+		_, z.hasLayerEDA[layer] = g.Tensors[p+"zaya_router_eda.weight"]
 		var required []string
 		if layer%2 == 0 {
 			required = []string{"attn_norm.weight", "attn_q.weight", "attn_k.weight", "attn_output.weight", "cca_val_proj1.weight", "cca_val_proj2.weight", "cca_conv_grp.weight", "cca_conv_grp.bias", "cca_k_scale.weight", "ssm_conv1d.weight", "ssm_conv1d.bias", "res_scale_hs.weight", "res_scale_hs.bias"}
@@ -205,66 +248,108 @@ func (z *Zaya) weight(name string) ([]float32, error) {
 	return w, nil
 }
 
+func (z *Zaya) biasName(name string) string {
+	if z.biasNames != nil {
+		return z.biasNames[name]
+	}
+	bias := strings.TrimSuffix(name, "weight") + "bias"
+	if _, ok := z.GGUF.Tensors[bias]; ok {
+		return bias
+	}
+	return ""
+}
+
 func (z *Zaya) mat(name string, x []float32) ([]float32, error) {
 	t, ok := z.GGUF.Tensors[name]
 	if !ok {
 		return nil, fmt.Errorf("missing tensor %q", name)
 	}
-	var y []float32
-	var err error
+	if len(t.Shape) != 2 || t.Shape[0] > uint64(math.MaxInt) {
+		return nil, fmt.Errorf("%s: expected 2-D matrix", name)
+	}
+	y := make([]float32, int(t.Shape[0]))
+	if err := z.matInto(name, x, y); err != nil {
+		return nil, err
+	}
+	return y, nil
+}
+
+func (z *Zaya) matInto(name string, x, dst []float32) error {
+	t, ok := z.GGUF.Tensors[name]
+	if !ok {
+		return fmt.Errorf("missing tensor %q", name)
+	}
+	if len(t.Shape) != 2 || t.Shape[0] > uint64(math.MaxInt) {
+		return fmt.Errorf("%s: expected 2-D matrix", name)
+	}
+	rows, cols := int(t.Shape[0]), int(t.Shape[1])
+	if len(dst) != rows {
+		return fmt.Errorf("%s: destination width %d, expected %d", name, len(dst), rows)
+	}
 	// ZAYA contains many small F32/F16 projection and router tensors. Sending
 	// them through GGUF.MatVec re-reads and dequantizes 16-row chunks on every
 	// token. Cache their decoded values once and reuse them for subsequent
 	// tokens; large quantized matrices continue through the native/mmap path.
-	if (t.Type == 0 || t.Type == 1) && len(t.Shape) == 2 {
-		rows, cols := int(t.Shape[0]), int(t.Shape[1])
+	if t.Type == 0 || t.Type == 1 {
 		if len(x) != cols {
-			return nil, fmt.Errorf("%s: expected input width %d, got %d", name, cols, len(x))
+			return fmt.Errorf("%s: expected input width %d, got %d", name, cols, len(x))
 		}
 		weights, weightErr := z.weight(name)
 		if weightErr != nil {
-			return nil, weightErr
+			return weightErr
 		}
-		y = make([]float32, rows)
 		for row := 0; row < rows; row++ {
 			var sum float32
-			base := row * cols
+			wRow := weights[row*cols : (row+1)*cols : (row+1)*cols]
 			for col, value := range x {
-				sum += weights[base+col] * value
+				sum += wRow[col] * value
 			}
-			y[row] = sum
+			dst[row] = sum
 		}
 	} else {
-		y, err = z.GGUF.MatVec(name, x, 0)
+		if err := z.GGUF.MatVecInto(name, x, 0, dst); err != nil {
+			return err
+		}
 	}
-	if err != nil {
-		return nil, err
-	}
-	bias := strings.TrimSuffix(name, "weight") + "bias"
-	if _, ok := z.GGUF.Tensors[bias]; ok {
+	if bias := z.biasName(name); bias != "" {
 		b, err := z.weight(bias)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		if len(b) != len(y) {
-			return nil, fmt.Errorf("%s bias width mismatch", bias)
+		if len(b) != len(dst) {
+			return fmt.Errorf("%s bias width mismatch", bias)
 		}
-		for i := range y {
-			y[i] += b[i]
+		for i := range dst {
+			dst[i] += b[i]
 		}
 	}
-	return y, nil
+	return nil
 }
+
 func (z *Zaya) norm(x, w []float32) ([]float32, error) { return rms(x, w, z.Epsilon) }
+func (z *Zaya) normInto(x, w, dst []float32) error     { return rmsInto(x, w, z.Epsilon, dst) }
+func (z *Zaya) normInPlace(x, w []float32) error       { return rmsInPlace(x, w, z.Epsilon) }
+
 func (z *Zaya) resScale(x, scale, bias []float32) ([]float32, error) {
-	if len(x) != len(scale) || len(x) != len(bias) {
-		return nil, errors.New("ZAYA residual scale shape mismatch")
-	}
 	out := make([]float32, len(x))
-	for i := range x {
-		out[i] = (x[i] + bias[i]) * scale[i]
+	if err := z.resScaleInto(x, scale, bias, out); err != nil {
+		return nil, err
 	}
 	return out, nil
+}
+
+func (z *Zaya) resScaleInto(x, scale, bias, dst []float32) error {
+	if len(x) != len(scale) || len(x) != len(bias) || len(dst) != len(x) {
+		return errors.New("ZAYA residual scale shape mismatch")
+	}
+	for i := range x {
+		dst[i] = (x[i] + bias[i]) * scale[i]
+	}
+	return nil
+}
+
+func (z *Zaya) resScaleInPlace(x, scale, bias []float32) error {
+	return z.resScaleInto(x, scale, bias, x)
 }
 func (z *Zaya) rope(x []float32, pos int) {
 	half := z.RopeDim / 2
@@ -280,34 +365,29 @@ func (z *Zaya) rope(x []float32, pos int) {
 	}
 }
 
-func (z *Zaya) cca(layer int, h []float32, pos int) ([]float32, error) {
-	p := fmt.Sprintf("blk.%d.", layer)
-	qraw, e := z.mat(p+"attn_q.weight", h)
-	if e != nil {
-		return nil, e
-	}
-	kraw, e := z.mat(p+"attn_k.weight", h)
-	if e != nil {
-		return nil, e
-	}
+func (z *Zaya) ccaInto(layer int, h []float32, pos int, dst []float32) error {
+	p := z.layerPrefixes[layer]
 	raw := z.ccaRaw
-	if len(qraw)+len(kraw) != len(raw) {
-		return nil, fmt.Errorf("%sCCA Q/K projection width mismatch: q=%d k=%d expected=%d", p, len(qraw), len(kraw), len(raw))
+	qraw := raw[:1024:1024]
+	kraw := raw[1024:1280:1280]
+	if e := z.matInto(p+"attn_q.weight", h, qraw); e != nil {
+		return e
 	}
-	copy(raw, qraw)
-	copy(raw[len(qraw):], kraw)
+	if e := z.matInto(p+"attn_k.weight", h, kraw); e != nil {
+		return e
+	}
 	width := len(raw)
 	state := z.convState[layer*2*width : (layer+1)*2*width]
 	cw, e := z.weight(p + "ssm_conv1d.weight")
 	if e != nil {
-		return nil, e
+		return e
 	}
 	cb, e := z.weight(p + "ssm_conv1d.bias")
 	if e != nil {
-		return nil, e
+		return e
 	}
 	if len(cw) != width*2 || len(cb) != width {
-		return nil, fmt.Errorf("%sCCA convolution shape mismatch", p)
+		return fmt.Errorf("%sCCA convolution shape mismatch", p)
 	}
 	prevDepth, curDepth := z.ccaPrevDepth, z.ccaCurDepth
 	clear(prevDepth)
@@ -323,24 +403,30 @@ func (z *Zaya) cca(layer int, h []float32, pos int) ([]float32, error) {
 	copy(state[width:], raw)
 	convW, e := z.weight(p + "cca_conv_grp.weight")
 	if e != nil {
-		return nil, e
+		return e
 	}
 	convB, e := z.weight(p + "cca_conv_grp.bias")
 	if e != nil {
-		return nil, e
+		return e
 	}
 	if len(convW) != 1280*128*2 || len(convB) != 1280 {
-		return nil, fmt.Errorf("%sCCA grouped convolution shape mismatch", p)
+		return fmt.Errorf("%sCCA grouped convolution shape mismatch", p)
 	}
 	grouped := z.ccaGrouped
-	for out := 0; out < 1280; out++ {
-		base := out * 256
-		var sum float32
-		for c := 0; c < 128; c++ {
-			sum += prevDepth[(out/128)*128+c] * convW[base+c*2]
-			sum += curDepth[(out/128)*128+c] * convW[base+c*2+1]
+	for grp := 0; grp < 10; grp++ {
+		gOff := grp * 128
+		pPrev := prevDepth[gOff : gOff+128 : gOff+128]
+		pCur := curDepth[gOff : gOff+128 : gOff+128]
+		for ch := 0; ch < 128; ch++ {
+			out := gOff + ch
+			wRow := convW[out*256 : (out+1)*256 : (out+1)*256]
+			var sum float32
+			for c := 0; c < 128; c++ {
+				sum += pPrev[c] * wRow[c*2]
+				sum += pCur[c] * wRow[c*2+1]
+			}
+			grouped[out] = sum + convB[out]
 		}
-		grouped[out] = sum + convB[out]
 	}
 	qPre := qraw
 	kPre := kraw
@@ -358,8 +444,9 @@ func (z *Zaya) cca(layer int, h []float32, pos int) ([]float32, error) {
 	q, k := z.ccaQ, z.ccaK
 	ks, e := z.weight(p + "cca_k_scale.weight")
 	if e != nil {
-		return nil, e
+		return e
 	}
+	const sqrt128 = 11.313708498984761 // math.Sqrt(128)
 	for head := 0; head < 8; head++ {
 		var n float64
 		for j := 0; j < 128; j++ {
@@ -367,7 +454,7 @@ func (z *Zaya) cca(layer int, h []float32, pos int) ([]float32, error) {
 			q[head*128+j] = v
 			n += float64(v * v)
 		}
-		scale := float32(math.Sqrt(128) / math.Max(math.Sqrt(n), 1e-12))
+		scale := float32(sqrt128 / math.Max(math.Sqrt(n), 1e-12))
 		for j := 0; j < 128; j++ {
 			q[head*128+j] *= scale
 		}
@@ -380,45 +467,43 @@ func (z *Zaya) cca(layer int, h []float32, pos int) ([]float32, error) {
 			k[head*128+j] = v
 			n += float64(v * v)
 		}
-		scale := float32(math.Sqrt(128)/math.Max(math.Sqrt(n), 1e-12)) * ks[head]
+		scale := float32(sqrt128/math.Max(math.Sqrt(n), 1e-12)) * ks[head]
 		for j := 0; j < 128; j++ {
 			k[head*128+j] *= scale
 		}
 		z.rope(k[head*128:(head+1)*128], pos)
 	}
-	cacheWidth := 256
+	const cacheWidth = 256
 	off := (layer*z.MaxSeq + pos) * cacheWidth
 	copy(z.kCache[off:off+cacheWidth], k)
-	vcur, e := z.mat(p+"cca_val_proj1.weight", h)
-	if e != nil {
-		return nil, e
+	if e := z.matInto(p+"cca_val_proj1.weight", h, z.vCache[off:off+128:off+128]); e != nil {
+		return e
 	}
 	prev := z.prevHidden[layer*z.Dim : (layer+1)*z.Dim]
-	vdel, e := z.mat(p+"cca_val_proj2.weight", prev)
-	if e != nil {
-		return nil, e
+	if e := z.matInto(p+"cca_val_proj2.weight", prev, z.vCache[off+128:off+cacheWidth:off+cacheWidth]); e != nil {
+		return e
 	}
 	copy(prev, h)
-	if len(vcur)+len(vdel) != cacheWidth {
-		return nil, fmt.Errorf("%sCCA value projection width mismatch: current=%d delayed=%d expected=%d", p, len(vcur), len(vdel), cacheWidth)
-	}
-	copy(z.vCache[off:off+len(vcur)], vcur)
-	copy(z.vCache[off+len(vcur):off+cacheWidth], vdel)
 	att := z.attnOutput
 	clear(att)
+	const invSqrt128 = 1 / sqrt128
+	layerBase := layer * z.MaxSeq * cacheWidth
 	for head := 0; head < 8; head++ {
 		kvh := head / 4
+		qHead := q[head*128 : (head+1)*128 : (head+1)*128]
 		scores := z.attnScores[:pos+1]
 		mx := math.Inf(-1)
 		for t := 0; t <= pos; t++ {
-			base := (layer*z.MaxSeq+t)*cacheWidth + kvh*128
+			base := layerBase + t*cacheWidth + kvh*128
+			kVec := z.kCache[base : base+128 : base+128]
 			var dot float64
 			for j := 0; j < 128; j++ {
-				dot += float64(q[head*128+j]) * float64(z.kCache[base+j])
+				dot += float64(qHead[j]) * float64(kVec[j])
 			}
-			scores[t] = dot / math.Sqrt(128)
-			if scores[t] > mx {
-				mx = scores[t]
+			s := dot * invSqrt128
+			scores[t] = s
+			if s > mx {
+				mx = s
 			}
 		}
 		var total float64
@@ -426,51 +511,56 @@ func (z *Zaya) cca(layer int, h []float32, pos int) ([]float32, error) {
 			scores[i] = math.Exp(scores[i] - mx)
 			total += scores[i]
 		}
+		attHead := att[head*128 : (head+1)*128 : (head+1)*128]
 		for t := 0; t <= pos; t++ {
 			prob := float32(scores[t] / total)
-			base := (layer*z.MaxSeq+t)*cacheWidth + kvh*128
+			base := layerBase + t*cacheWidth + kvh*128
+			vVec := z.vCache[base : base+128 : base+128]
 			for j := 0; j < 128; j++ {
-				att[head*128+j] += prob * z.vCache[base+j]
+				attHead[j] += prob * vVec[j]
 			}
 		}
 	}
-	return z.mat(p+"attn_output.weight", att)
+	return z.matInto(p+"attn_output.weight", att, dst)
 }
 
-func (z *Zaya) expertMatVec(name string, expert int, x []float32) ([]float32, error) {
+func (z *Zaya) expertMatVecInto(name string, expert int, x, dst []float32) error {
 	t, ok := z.GGUF.Tensors[name]
 	if !ok || len(t.Shape) != 3 || int(t.Shape[0]) != z.Experts {
-		return nil, fmt.Errorf("%s: expected [experts,out,in] tensor", name)
+		return fmt.Errorf("%s: expected [experts,out,in] tensor", name)
 	}
 	rows, cols := int(t.Shape[1]), int(t.Shape[2])
+	if len(dst) != rows {
+		return fmt.Errorf("%s: destination length %d, expected %d", name, len(dst), rows)
+	}
 	block, bpb, e := gguf.BlockLayout(t.Type)
 	if e != nil {
-		return nil, e
+		return e
 	}
 	elements := uint64(rows) * uint64(cols)
 	if elements%block != 0 {
-		return nil, errors.New("ZAYA expert dimensions not block aligned")
+		return errors.New("ZAYA expert dimensions not block aligned")
 	}
 	packedBytes := elements / block * bpb
-	key := fmt.Sprintf("%s#%d", name, expert)
 	var w []float32
 	if tensorData, dataErr := z.GGUF.TensorData(name); dataErr != nil {
-		return nil, dataErr
+		return dataErr
 	} else if len(tensorData) > 0 {
 		start := uint64(expert) * packedBytes
 		end := start + packedBytes
 		if end < start || end > uint64(len(tensorData)) {
-			return nil, errors.New("ZAYA expert packed range is outside tensor data")
+			return errors.New("ZAYA expert packed range is outside tensor data")
 		}
 		packed := tensorData[int(start):int(end)]
-		if y, used, nativeErr := nativequant.MatVec(packed, x, rows, cols, t.Type, 0); nativeErr != nil {
-			return nil, nativeErr
+		if used, nativeErr := nativequant.MatVecInto(packed, x, dst, rows, cols, t.Type, 0); nativeErr != nil {
+			return nativeErr
 		} else if used {
 			// The mapped tensor is already a stable zero-copy view. Do not copy each
 			// expert into the LRU: large MoE working sets otherwise churn gigabytes
 			// of short-lived packed buffers between generated tokens.
-			return y, nil
+			return nil
 		}
+		key := fmt.Sprintf("%s#%d", name, expert)
 		if elem, exists := z.expertCache[key]; exists {
 			z.expertLRU.MoveToFront(elem)
 			item := elem.Value.(expertWeights)
@@ -485,62 +575,65 @@ func (z *Zaya) expertMatVec(name string, expert int, x []float32) ([]float32, er
 		if w == nil {
 			w, e = gguf.Dequantize(packed, t.Type, rows*cols)
 			if e != nil {
-				return nil, e
+				return e
 			}
 			weightBytes := uint64(len(w)) * 4
 			z.cacheExpert(key, expertWeights{name: name, id: expert, values: w, bytes: weightBytes})
-		}
-	} else if elem, exists := z.expertCache[key]; exists {
-		z.expertLRU.MoveToFront(elem)
-		item := elem.Value.(expertWeights)
-		if len(item.packed) > 0 {
-			if y, used, nativeErr := nativequant.MatVec(item.packed, x, rows, cols, t.Type, 0); nativeErr != nil {
-				return nil, nativeErr
-			} else if used {
-				return y, nil
-			}
-			w, e = gguf.Dequantize(item.packed, t.Type, rows*cols)
-			if e != nil {
-				return nil, e
-			}
-			z.expertLRU.Remove(elem)
-			delete(z.expertCache, key)
-			z.expertCacheBytes -= item.bytes
-			weightBytes := uint64(len(w)) * 4
-			z.cacheExpert(key, expertWeights{name: name, id: expert, values: w, bytes: weightBytes})
-		} else {
-			w = item.values
 		}
 	} else {
-		raw := make([]byte, int(packedBytes))
-		if e = z.GGUF.ReadAt(name, uint64(expert)*packedBytes, raw); e != nil {
-			return nil, e
+		key := fmt.Sprintf("%s#%d", name, expert)
+		if elem, exists := z.expertCache[key]; exists {
+			z.expertLRU.MoveToFront(elem)
+			item := elem.Value.(expertWeights)
+			if len(item.packed) > 0 {
+				if used, nativeErr := nativequant.MatVecInto(item.packed, x, dst, rows, cols, t.Type, 0); nativeErr != nil {
+					return nativeErr
+				} else if used {
+					return nil
+				}
+				w, e = gguf.Dequantize(item.packed, t.Type, rows*cols)
+				if e != nil {
+					return e
+				}
+				z.expertLRU.Remove(elem)
+				delete(z.expertCache, key)
+				z.expertCacheBytes -= item.bytes
+				weightBytes := uint64(len(w)) * 4
+				z.cacheExpert(key, expertWeights{name: name, id: expert, values: w, bytes: weightBytes})
+			} else {
+				w = item.values
+			}
+		} else {
+			raw := make([]byte, int(packedBytes))
+			if e = z.GGUF.ReadAt(name, uint64(expert)*packedBytes, raw); e != nil {
+				return e
+			}
+			if used, nativeErr := nativequant.MatVecInto(raw, x, dst, rows, cols, t.Type, 0); nativeErr != nil {
+				return nativeErr
+			} else if used {
+				z.cacheExpert(key, expertWeights{name: name, id: expert, packed: raw, bytes: uint64(len(raw))})
+				return nil
+			}
+			w, e = gguf.Dequantize(raw, t.Type, rows*cols)
+			if e != nil {
+				return e
+			}
+			weightBytes := uint64(len(w)) * 4
+			z.cacheExpert(key, expertWeights{name: name, id: expert, values: w, bytes: weightBytes})
 		}
-		if y, used, nativeErr := nativequant.MatVec(raw, x, rows, cols, t.Type, 0); nativeErr != nil {
-			return nil, nativeErr
-		} else if used {
-			z.cacheExpert(key, expertWeights{name: name, id: expert, packed: raw, bytes: uint64(len(raw))})
-			return y, nil
-		}
-		w, e = gguf.Dequantize(raw, t.Type, rows*cols)
-		if e != nil {
-			return nil, e
-		}
-		weightBytes := uint64(len(w)) * 4
-		z.cacheExpert(key, expertWeights{name: name, id: expert, values: w, bytes: weightBytes})
 	}
-	out := make([]float32, rows)
 	const rowsPerTask = 16
 	workers := min(hwprofile.WorkerLimit(), (rows+rowsPerTask-1)/rowsPerTask)
 	if workers <= 1 || rows < 64 {
 		for r := 0; r < rows; r++ {
 			var sum float32
+			wRow := w[r*cols : (r+1)*cols : (r+1)*cols]
 			for c := 0; c < cols; c++ {
-				sum += w[r*cols+c] * x[c]
+				sum += wRow[c] * x[c]
 			}
-			out[r] = sum
+			dst[r] = sum
 		}
-		return out, nil
+		return nil
 	}
 	tasks := make(chan int, workers*2)
 	var wg sync.WaitGroup
@@ -553,11 +646,11 @@ func (z *Zaya) expertMatVec(name string, expert int, x []float32) ([]float32, er
 				last := min(first+rowsPerTask, rows)
 				for r := first; r < last; r++ {
 					var sum float32
-					base := r * cols
+					wRow := w[r*cols : (r+1)*cols : (r+1)*cols]
 					for c := 0; c < cols; c++ {
-						sum += w[base+c] * x[c]
+						sum += wRow[c] * x[c]
 					}
-					out[r] = sum
+					dst[r] = sum
 				}
 			}
 		}(worker)
@@ -567,54 +660,51 @@ func (z *Zaya) expertMatVec(name string, expert int, x []float32) ([]float32, er
 	}
 	close(tasks)
 	wg.Wait()
-	return out, nil
+	return nil
 }
 
-func (z *Zaya) moe(layer int, h, prevRouter []float32) ([]float32, []float32, error) {
-	p := fmt.Sprintf("blk.%d.", layer)
-	router, e := z.mat(p+"ffn_gate_inp.weight", h)
-	if e != nil {
-		return nil, nil, e
+func (z *Zaya) moeInto(layer int, h, prevRouter, nextRouter, dst []float32) error {
+	p := z.layerPrefixes[layer]
+	router := z.moeRouterScratch
+	if e := z.matInto(p+"ffn_gate_inp.weight", h, router); e != nil {
+		return e
 	}
-	eda := p + "zaya_router_eda.weight"
-	if _, ok := z.GGUF.Tensors[eda]; ok && prevRouter != nil {
-		w, e := z.weight(eda)
+	if z.hasLayerEDA[layer] && prevRouter != nil {
+		w, e := z.weight(p + "zaya_router_eda.weight")
 		if e != nil {
-			return nil, nil, e
+			return e
 		}
 		if len(w) != len(router) {
-			return nil, nil, errors.New("ZAYA EDA router state mismatch")
+			return errors.New("ZAYA EDA router state mismatch")
 		}
 		for i := range router {
 			router[i] += prevRouter[i] * w[i]
 		}
 	}
-	routerState := append([]float32(nil), router...)
+	copy(nextRouter, router)
 	fn, e := z.weight(p + "ffn_norm.weight")
 	if e != nil {
-		return nil, nil, e
+		return e
 	}
-	router, e = z.norm(router, fn)
-	if e != nil {
-		return nil, nil, e
+	if e := z.normInPlace(router, fn); e != nil {
+		return e
 	}
-	gate, e := z.mat(p+"ffn_gate.weight", router)
-	if e != nil {
-		return nil, nil, e
+	gate := z.moeGateScratch
+	if e := z.matInto(p+"ffn_gate.weight", router, gate); e != nil {
+		return e
 	}
 	for i := range gate {
 		gate[i] = float32(0.5 * float64(gate[i]) * (1 + math.Erf(float64(gate[i])/math.Sqrt2)))
 	}
-	router, e = z.mat(p+"zaya_router_mlp2.weight", gate)
-	if e != nil {
-		return nil, nil, e
+	if e := z.matInto(p+"zaya_router_mlp2.weight", gate, router); e != nil {
+		return e
 	}
 	for i := range router {
 		router[i] = float32(0.5 * float64(router[i]) * (1 + math.Erf(float64(router[i])/math.Sqrt2)))
 	}
-	logits, e := z.mat(p+"zaya_router_mlp4.weight", router)
-	if e != nil {
-		return nil, nil, e
+	logits := z.moeLogitsScratch
+	if e := z.matInto(p+"zaya_router_mlp4.weight", router, logits); e != nil {
+		return e
 	}
 	mx := float32(math.Inf(-1))
 	for _, v := range logits {
@@ -622,7 +712,7 @@ func (z *Zaya) moe(layer int, h, prevRouter []float32) ([]float32, []float32, er
 			mx = v
 		}
 	}
-	probs := make([]float32, len(logits))
+	probs := z.moeProbsScratch
 	var total float64
 	for i, v := range logits {
 		probs[i] = float32(math.Exp(float64(v - mx)))
@@ -633,10 +723,10 @@ func (z *Zaya) moe(layer int, h, prevRouter []float32) ([]float32, []float32, er
 	}
 	bias, e := z.weight(p + "zaya_router_biases.weight")
 	if e != nil {
-		return nil, nil, e
+		return e
 	}
 	if len(bias) != len(probs) {
-		return nil, nil, errors.New("ZAYA router bias width mismatch")
+		return errors.New("ZAYA router bias width mismatch")
 	}
 	expert := 0
 	best := float32(math.Inf(-1))
@@ -648,58 +738,99 @@ func (z *Zaya) moe(layer int, h, prevRouter []float32) ([]float32, []float32, er
 		}
 	}
 	if expert == z.Experts {
-		out := make([]float32, z.Dim)
-		for i := range out {
-			out[i] = h[i] * probs[expert]
+		pExp := probs[expert]
+		for i := range dst {
+			dst[i] = h[i] * pExp
 		}
-		return out, routerState, nil
+		return nil
 	}
-	packed, e := z.expertMatVec(p+"ffn_gate_up_exps.weight", expert, h)
-	if e != nil {
-		return nil, nil, e
+	packed := z.moeExpertGateUp
+	if e := z.expertMatVecInto(p+"ffn_gate_up_exps.weight", expert, h, packed); e != nil {
+		return e
 	}
-	if len(packed) != 2*z.Dim {
-		return nil, nil, fmt.Errorf("ZAYA gate-up output width %d unexpected", len(packed))
-	}
-	inner := make([]float32, len(packed)/2)
+	inner := z.moeExpertInner
 	for i := range inner {
 		v := packed[i]
 		inner[i] = v / (1 + float32(math.Exp(float64(-max(-80, min(80, v)))))) * packed[i+len(inner)]
 	}
-	down, e := z.expertMatVec(p+"ffn_down_exps.weight", expert, inner)
-	if e != nil {
-		return nil, nil, e
+	if e := z.expertMatVecInto(p+"ffn_down_exps.weight", expert, inner, dst); e != nil {
+		return e
 	}
-	for i := range down {
-		down[i] *= probs[expert]
+	pExp := probs[expert]
+	for i := range dst {
+		dst[i] *= pExp
 	}
-	return down, routerState, nil
+	return nil
 }
 
-func (z *Zaya) Forward(token, position int) ([]float32, error) {
-	if token < 0 || position < 0 || position >= z.MaxSeq {
-		return nil, errors.New("ZAYA token or position outside configured range")
-	}
+func (z *Zaya) rowInto(token int, dst []float32) error {
 	emb := z.GGUF.Tensors["token_embd.weight"]
 	if uint64(token) >= emb.Shape[0] {
-		return nil, errors.New("ZAYA token ID outside vocabulary")
+		return errors.New("ZAYA token ID outside vocabulary")
 	}
 	block, bpb, e := gguf.BlockLayout(emb.Type)
 	if e != nil {
+		return e
+	}
+	cols := emb.Shape[1]
+	rowBytes := cols / block * bpb
+	if !z.embeddingDataTried {
+		raw, err := z.GGUF.TensorData(emb.Name)
+		if err != nil {
+			return err
+		}
+		z.embeddingRaw = raw
+		z.embeddingDataTried = true
+	}
+	start := uint64(token) * rowBytes
+	var raw []byte
+	if len(z.embeddingRaw) > 0 {
+		if start > uint64(len(z.embeddingRaw)) || rowBytes > uint64(len(z.embeddingRaw))-start {
+			return errors.New("ZAYA mapped embedding row out of range")
+		}
+		raw = z.embeddingRaw[int(start) : int(start)+int(rowBytes)]
+	} else {
+		if cap(z.embeddingPacked) < int(rowBytes) {
+			z.embeddingPacked = make([]byte, int(rowBytes))
+		}
+		raw = z.embeddingPacked[:int(rowBytes)]
+		if e = z.GGUF.ReadAt(emb.Name, start, raw); e != nil {
+			return e
+		}
+	}
+	return gguf.DequantizeInto(raw, emb.Type, dst)
+}
+
+func (z *Zaya) Forward(token, position int) ([]float32, error) {
+	logits, err := z.forward(token, position, true)
+	if err != nil {
+		return nil, err
+	}
+	return append([]float32(nil), logits...), nil
+}
+
+func (z *Zaya) forward(token, position int, computeLogits bool) ([]float32, error) {
+	if token < 0 || position < 0 || position >= z.MaxSeq {
+		return nil, errors.New("ZAYA token or position outside configured range")
+	}
+	if position == 0 && len(z.cachedIDs) > 0 {
+		clear(z.convState)
+		clear(z.prevHidden)
+		z.cachedIDs = z.cachedIDs[:0]
+	}
+	prevLen := len(z.cachedIDs)
+	wasSequential := position == prevLen
+	z.cachedIDs = z.cachedIDs[:0]
+	hidden := z.hiddenScratch
+	if e := z.rowInto(token, hidden); e != nil {
 		return nil, e
 	}
-	row := make([]byte, int(emb.Shape[1]/block*bpb))
-	if e = z.GGUF.ReadAt(emb.Name, uint64(token)*uint64(len(row)), row); e != nil {
-		return nil, e
-	}
-	hidden, e := gguf.Dequantize(row, emb.Type, int(emb.Shape[1]))
-	if e != nil {
-		return nil, e
-	}
-	var residual []float32
+	residual := z.residualScratch
+	h := z.normScratch
 	var prevRouter []float32
+	routerSlot := 0
 	for layer := 0; layer < z.Layers; layer++ {
-		p := fmt.Sprintf("blk.%d.", layer)
+		p := z.layerPrefixes[layer]
 		hs, e := z.weight(p + "res_scale_hs.weight")
 		if e != nil {
 			return nil, e
@@ -708,11 +839,12 @@ func (z *Zaya) Forward(token, position int) ([]float32, error) {
 		if e != nil {
 			return nil, e
 		}
-		hidden, e = z.resScale(hidden, hs, hb)
-		if e != nil {
+		if e := z.resScaleInPlace(hidden, hs, hb); e != nil {
 			return nil, e
 		}
-		if layer > 0 {
+		if layer == 0 {
+			copy(residual, hidden)
+		} else {
 			rs, e := z.weight(p + "res_scale_res.weight")
 			if e != nil {
 				return nil, e
@@ -721,14 +853,9 @@ func (z *Zaya) Forward(token, position int) ([]float32, error) {
 			if e != nil {
 				return nil, e
 			}
-			residual, e = z.resScale(residual, rs, rb)
-			if e != nil {
+			if e := z.resScaleInPlace(residual, rs, rb); e != nil {
 				return nil, e
 			}
-		}
-		if residual == nil {
-			residual = append([]float32(nil), hidden...)
-		} else {
 			for i := range residual {
 				residual[i] += hidden[i]
 			}
@@ -737,18 +864,26 @@ func (z *Zaya) Forward(token, position int) ([]float32, error) {
 		if e != nil {
 			return nil, e
 		}
-		h, e := z.norm(residual, an)
-		if e != nil {
+		if e := z.normInto(residual, an, h); e != nil {
 			return nil, e
 		}
 		if layer%2 == 0 {
-			hidden, e = z.cca(layer, h, position)
+			e = z.ccaInto(layer, h, position, hidden)
 		} else {
-			hidden, prevRouter, e = z.moe(layer, h, prevRouter)
+			nextRouter := z.moeRouterState[routerSlot]
+			e = z.moeInto(layer, h, prevRouter, nextRouter, hidden)
+			prevRouter = nextRouter
+			routerSlot ^= 1
 		}
 		if e != nil {
 			return nil, e
 		}
+	}
+	if !computeLogits {
+		if wasSequential {
+			z.cachedIDs = append(z.cachedIDs[:prevLen], token)
+		}
+		return nil, nil
 	}
 	rs, e := z.weight("res_scale_res.weight")
 	if e != nil {
@@ -758,8 +893,7 @@ func (z *Zaya) Forward(token, position int) ([]float32, error) {
 	if e != nil {
 		return nil, e
 	}
-	residual, e = z.resScale(residual, rs, rb)
-	if e != nil {
+	if e := z.resScaleInPlace(residual, rs, rb); e != nil {
 		return nil, e
 	}
 	hs, e := z.weight("res_scale_hs.weight")
@@ -770,28 +904,57 @@ func (z *Zaya) Forward(token, position int) ([]float32, error) {
 	if e != nil {
 		return nil, e
 	}
-	hidden, e = z.resScale(hidden, hs, hb)
-	if e != nil {
+	if e := z.resScaleInPlace(hidden, hs, hb); e != nil {
 		return nil, e
 	}
-	out := make([]float32, z.Dim)
-	for i := range out {
-		out[i] = residual[i] + hidden[i]
+	for i := range residual {
+		residual[i] += hidden[i]
 	}
 	ow, e := z.weight("output_norm.weight")
 	if e != nil {
 		return nil, e
 	}
-	out, e = z.norm(out, ow)
-	if e != nil {
+	if e := z.normInto(residual, ow, h); e != nil {
 		return nil, e
 	}
-	return z.GGUF.MatVec("token_embd.weight", out, 0)
+	emb := z.GGUF.Tensors["token_embd.weight"]
+	rows := int(emb.Shape[0])
+	if cap(z.logitsScratch) < rows {
+		z.logitsScratch = make([]float32, rows)
+	}
+	dst := z.logitsScratch[:rows]
+	if err := z.GGUF.MatVecInto("token_embd.weight", h, 0, dst); err != nil {
+		return nil, err
+	}
+	if wasSequential {
+		z.cachedIDs = append(z.cachedIDs[:prevLen], token)
+	}
+	return dst, nil
+}
+
+func (z *Zaya) saveRecurrentCheckpoint(ids []int) {
+	if len(z.ckptConv) != len(z.convState) {
+		z.ckptConv = make([]float32, len(z.convState))
+	}
+	if len(z.ckptPrevHidden) != len(z.prevHidden) {
+		z.ckptPrevHidden = make([]float32, len(z.prevHidden))
+	}
+	copy(z.ckptConv, z.convState)
+	copy(z.ckptPrevHidden, z.prevHidden)
+	z.ckptIDs = append(z.ckptIDs[:0], ids...)
+}
+
+func (z *Zaya) restoreRecurrentCheckpoint() {
+	copy(z.convState, z.ckptConv)
+	copy(z.prevHidden, z.ckptPrevHidden)
+	z.cachedIDs = append(z.cachedIDs[:0], z.ckptIDs...)
 }
 
 func (z *Zaya) Reset() {
 	z.lastPrefill = 0
 	z.lastGenerated = 0
+	z.cachedIDs = z.cachedIDs[:0]
+	z.ckptIDs = z.ckptIDs[:0]
 	clear(z.convState)
 	clear(z.prevHidden)
 }
@@ -803,27 +966,49 @@ func (z *Zaya) Generate(ctx context.Context, prompt []int, tok *tokenizer.Tokeni
 	if maxNew < 0 {
 		return errors.New("max_new cannot be negative")
 	}
-	z.Reset()
 	ids := append([]int(nil), prompt...)
 	if len(ids) == 0 {
 		ids = []int{tok.BOS}
 	}
+	trimmed := false
 	if len(ids) > z.MaxSeq {
 		ids = ids[len(ids)-z.MaxSeq:]
+		trimmed = true
 	}
+	startPos := 0
+	if !trimmed && os.Getenv("LOCALAI_DISABLE_PREFIX_CACHE") != "1" {
+		if strictPrefixMatch(z.cachedIDs, ids) {
+			startPos = len(z.cachedIDs)
+		} else if strictPrefixMatch(z.ckptIDs, ids) {
+			z.restoreRecurrentCheckpoint()
+			startPos = len(z.ckptIDs)
+		}
+	}
+	if startPos == 0 {
+		z.Reset()
+	}
+	z.lastGenerated = 0
+	splitPos := findTrailingThinkSplit(ids, startPos, tok)
 	started := time.Now()
 	var logits []float32
-	for pos, id := range ids {
+	for pos := startPos; pos < len(ids); pos++ {
+		if pos == splitPos {
+			z.saveRecurrentCheckpoint(ids[:splitPos])
+		}
 		select {
 		case <-ctx.Done():
 			return nil
 		default:
 		}
 		var err error
-		logits, err = z.Forward(id, pos)
+		logits, err = z.forward(ids[pos], pos, pos == len(ids)-1)
 		if err != nil {
+			z.Reset()
 			return err
 		}
+	}
+	if splitPos < 0 {
+		z.saveRecurrentCheckpoint(ids)
 	}
 	z.lastPrefill = time.Since(started)
 	decoder := tok.NewDecoder()
@@ -844,7 +1029,7 @@ func (z *Zaya) Generate(ctx context.Context, prompt []int, tok *tokenizer.Tokeni
 			flush()
 			return nil
 		}
-		next, err := sample(logits, ids, temperature, topP, repetition, topK, tok.StopIDs, rng)
+		next, err := sampleWithScratch(logits, ids, temperature, topP, repetition, topK, tok.StopIDs, rng, &z.sampleScratch)
 		if err != nil {
 			return err
 		}
@@ -861,7 +1046,7 @@ func (z *Zaya) Generate(ctx context.Context, prompt []int, tok *tokenizer.Tokeni
 			flush()
 			return nil
 		}
-		logits, err = z.Forward(next, len(ids)-1)
+		logits, err = z.forward(next, len(ids)-1, true)
 		if err != nil {
 			return err
 		}

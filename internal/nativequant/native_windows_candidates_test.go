@@ -15,11 +15,16 @@ func TestDLLCandidatesPreferAllV7ThenV6BeforeAnyV5(t *testing.T) {
 	if len(got) < 3 || got[0] != "custom/native.dll" {
 		t.Fatalf("explicit DLL must remain first: %v", got)
 	}
-	firstV5, lastV6, lastV7 := -1, -1, -1
+	firstV5, lastV6, lastV7, lastV9, firstV7 := -1, -1, -1, -1, -1
 	for i, path := range got[1:] {
 		switch filepath.Base(path) {
+		case "native_quant_v9.dll":
+			lastV9 = i + 1
 		case "native_quant_v7.dll":
 			lastV7 = i + 1
+			if firstV7 < 0 {
+				firstV7 = i + 1
+			}
 		case "native_quant_v6.dll":
 			lastV6 = i + 1
 		case "native_quant_v5.dll":
@@ -27,6 +32,9 @@ func TestDLLCandidatesPreferAllV7ThenV6BeforeAnyV5(t *testing.T) {
 				firstV5 = i + 1
 			}
 		}
+	}
+	if lastV9 < 0 || firstV7 < 0 || lastV9 >= firstV7 {
+		t.Fatalf("all v9 paths must precede every v7 path: %v", got)
 	}
 	if firstV5 < 0 || lastV6 < 0 || lastV7 < 0 || lastV7 >= lastV6 || lastV6 >= firstV5 {
 		t.Fatalf("all v7 paths must precede every v6 path and all v6 paths every v5 path: %v", got)

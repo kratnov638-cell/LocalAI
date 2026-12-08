@@ -33,6 +33,8 @@ type Tokenizer struct {
 	ByteEncoder  map[byte]rune
 	ByteDecoder  map[rune]byte
 	Special      []Special
+	specialSet   map[string]bool
+	tokenTypes   []int
 	StopIDs      map[int]bool
 	prePatterns  []*regexp.Regexp
 	Unigram      bool
@@ -104,26 +106,40 @@ func New(metadata map[string]any) (*Tokenizer, error) {
 			t.Scores[i] = numericScore(value)
 		}
 	}
+	if rawTypes, ok := metadata["tokenizer.ggml.token_type"].([]any); ok && len(rawTypes) == len(t.Tokens) {
+		t.tokenTypes = make([]int, len(rawTypes))
+		for i, v := range rawTypes {
+			switch n := v.(type) {
+			case int32:
+				t.tokenTypes[i] = int(n)
+			case uint32:
+				t.tokenTypes[i] = int(n)
+			case int64:
+				t.tokenTypes[i] = int(n)
+			case uint64:
+				t.tokenTypes[i] = int(n)
+			case int:
+				t.tokenTypes[i] = n
+			default:
+				t.tokenTypes[i] = 1
+			}
+		}
+	}
 	// SentencePiece Unigram GGUFs carry token scores and byte-fallback entries,
 	// but no BPE merges. Keep the existing byte-level BPE and Gemma4 paths intact.
 	t.Unigram = t.Model == "llama" && len(t.Scores) == len(t.Tokens) && len(t.Ranks) == 0
+	t.initBytes()
+	t.initSpecial()
 	if t.Unigram {
 		t.initUnigram()
 	}
-	t.initBytes()
-	t.initSpecial()
 	t.StopIDs[t.EOS] = true
 	for _, k := range []string{"tokenizer.ggml.eot_token_id", "tokenizer.ggml.eom_token_id"} {
 		if _, ok := metadata[k]; ok {
 			t.StopIDs[intMeta(k, 0)] = true
 		}
 	}
-	for _, s := range t.Special {
-		switch s.Text {
-		case "<|eot_id|>", "<|im_end|>", "<|fim_suffix|>", "<|end_of_turn|>":
-			t.StopIDs[s.ID] = true
-		}
-	}
+	t.addKnownStopTokens()
 	t.initPrePatterns()
 	return t, nil
 }
@@ -144,6 +160,24 @@ func numericScore(v any) float64 {
 	return -1e9
 }
 
+func isByteFallbackToken(s string) bool {
+	if len(s) != 6 || !strings.HasPrefix(s, "<0x") || !strings.HasSuffix(s, ">") {
+		return false
+	}
+	_, err := strconv.ParseUint(s[3:5], 16, 8)
+	return err == nil
+}
+
+func (t *Tokenizer) addKnownStopTokens() {
+	for _, s := range t.Special {
+		switch s.Text {
+		case "<|eot_id|>", "<|im_end|>", "<|fim_suffix|>", "<|end_of_turn|>",
+			"<|endoftext|>", "<|end_of_text|>", "<eos>", "</s>":
+			t.StopIDs[s.ID] = true
+		}
+	}
+}
+
 func (t *Tokenizer) initUnigram() {
 	t.unigramRoot = &unigramNode{children: map[byte]*unigramNode{}, id: -1}
 	for id, token := range t.Tokens {
@@ -153,7 +187,7 @@ func (t *Tokenizer) initUnigram() {
 			}
 			continue
 		}
-		if token == "" || (strings.HasPrefix(token, "<") && strings.HasSuffix(token, ">")) {
+		if token == "" || t.isSpecial(token) {
 			continue
 		}
 		node := t.unigramRoot
@@ -221,12 +255,7 @@ func NewWithPath(metadata map[string]any, modelPath string) (*Tokenizer, error) 
 	t.initBytes()
 	t.initSpecial()
 	t.initPrePatterns()
-	for _, s := range t.Special {
-		switch s.Text {
-		case "<|eot_id|>", "<|im_end|>", "<|fim_suffix|>", "<|end_of_turn|>":
-			t.StopIDs[s.ID] = true
-		}
-	}
+	t.addKnownStopTokens()
 	return t, nil
 }
 
@@ -265,9 +294,31 @@ func (t *Tokenizer) initBytes() {
 	}
 }
 func (t *Tokenizer) initSpecial() {
+	t.specialSet = make(map[string]bool)
+	hasTypes := len(t.tokenTypes) == len(t.Tokens)
 	for i, s := range t.Tokens {
-		if strings.HasPrefix(s, "<") && strings.HasSuffix(s, ">") && s != "" {
+		if s == "" {
+			continue
+		}
+		if t.Unigram && isByteFallbackToken(s) {
+			continue
+		}
+		special := false
+		if hasTypes {
+			// GGML token types: 1=NORMAL, 2=UNKNOWN, 3=CONTROL, 4=USER_DEFINED, 5=UNUSED, 6=BYTE.
+			// Do not classify NORMAL code/HTML tokens like "<div>" or "<>" as Special.
+			switch t.tokenTypes[i] {
+			case 2, 3:
+				special = true
+			case 4:
+				special = strings.HasPrefix(s, "<") && strings.HasSuffix(s, ">")
+			}
+		} else {
+			special = strings.HasPrefix(s, "<") && strings.HasSuffix(s, ">")
+		}
+		if special {
 			t.Special = append(t.Special, Special{s, i})
+			t.specialSet[s] = true
 		}
 	}
 	sort.Slice(t.Special, func(i, j int) bool { return len(t.Special[i].Text) > len(t.Special[j].Text) })
@@ -288,7 +339,7 @@ func (t *Tokenizer) initPrePatterns() {
 		p = []string{con, ` ?[\p{L}\p{M}\p{N}_]+`, ` ?[^\w\s]+`, space}
 	}
 	for _, s := range p {
-		if r, e := regexp.Compile(s); e == nil {
+		if r, e := regexp.Compile(`\A(?:` + s + `)`); e == nil {
 			t.prePatterns = append(t.prePatterns, r)
 		}
 	}
@@ -540,6 +591,9 @@ func (t *Tokenizer) Decode(ids []int) string {
 	return out.String()
 }
 func (t *Tokenizer) isSpecial(s string) bool {
+	if t.specialSet != nil {
+		return t.specialSet[s]
+	}
 	for _, v := range t.Special {
 		if v.Text == s {
 			return true

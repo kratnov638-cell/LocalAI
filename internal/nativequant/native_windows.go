@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -22,8 +21,12 @@ import (
 var (
 	loadOnce              sync.Once
 	loadErr               error
-	procs                 map[uint32]*syscall.LazyProc
+	matvecAddrs           [16]uintptr
+	matmulAddrs           [16]uintptr
+	matvecManyAddrs       [16]uintptr
 	nativeDLLVersion      = "unavailable"
+	nativeKernelBuild     = "unavailable"
+	nativeDLLPath         = ""
 	nativeMaxThreads      = 8
 	affinityAttemptsProc  *syscall.LazyProc
 	affinitySucceededProc *syscall.LazyProc
@@ -63,12 +66,12 @@ func dllCandidates() []string {
 	return dllCandidatesFor(os.Getenv("LOCALAI_NATIVE_QUANT_DLL"), cwd, filepath.Dir(exe))
 }
 
-// dllCandidatesFor keeps explicit configuration first, then gives every v6
-// candidate precedence over every v5 candidate, regardless of whether a path
-// was discovered from the working directory or the executable directory.
+// dllCandidatesFor keeps explicit configuration first, then prefers the exact
+// FP32 v9 kernels, then v7, v6 and v5, regardless of whether a path was
+// discovered from the working directory or the executable directory.
 func dllCandidatesFor(explicit, cwd, exeDir string) []string {
 	var paths []string
-	var v7Paths, v6Paths, v5Paths []string
+	var v9Paths, v7Paths, v6Paths, v5Paths []string
 	if explicit != "" {
 		paths = append(paths, explicit)
 	}
@@ -78,6 +81,7 @@ func dllCandidatesFor(explicit, cwd, exeDir string) []string {
 			return
 		}
 		for i := 0; i < 8; i++ {
+			v9Paths = append(v9Paths, filepath.Join(dir, "engine", "native_quant_v9.dll"))
 			v7Paths = append(v7Paths, filepath.Join(dir, "engine", "native_quant_v7.dll"))
 			v6Paths = append(v6Paths, filepath.Join(dir, "engine", "native_quant_v6.dll"))
 			v5Paths = append(v5Paths, filepath.Join(dir, "engine", "native_quant_v5.dll"))
@@ -94,6 +98,7 @@ func dllCandidatesFor(explicit, cwd, exeDir string) []string {
 	if exeDir != "" {
 		addAncestors(exeDir)
 	}
+	paths = append(paths, v9Paths...)
 	paths = append(paths, v7Paths...)
 	paths = append(paths, v6Paths...)
 	paths = append(paths, v5Paths...)
@@ -136,6 +141,16 @@ func load() {
 			}
 			if strings.EqualFold(filepath.Base(candidate), "native_quant_v7.dll") && !isV7 {
 				lastErr = fmt.Errorf("native_quant_v7.dll has no valid v7 ABI marker: %s", candidate)
+				continue
+			}
+			isV9 := false
+			v9ABI := dll.NewProc("localai_v9_fp32_abi_version")
+			if err := v9ABI.Find(); err == nil {
+				version, _, _ := v9ABI.Call()
+				isV9 = version == 9 && isV7
+			}
+			if strings.EqualFold(filepath.Base(candidate), "native_quant_v9.dll") && !isV9 {
+				lastErr = fmt.Errorf("native_quant_v9.dll has no valid v9 FP32 ABI marker: %s", candidate)
 				continue
 			}
 			candidateProcs := make(map[uint32]*syscall.LazyProc, len(symbols)+len(matmulSymbols)+len(matvecManySymbols))
@@ -189,8 +204,13 @@ func load() {
 				}
 				nativeMaxThreads = int(n)
 				nativeDLLVersion = "v6"
+				nativeKernelBuild = "v6"
 				if isV7 {
 					nativeDLLVersion = "v7"
+					nativeKernelBuild = "v7"
+				}
+				if isV9 {
+					nativeKernelBuild = "v9"
 				}
 				processorGroupsProc = dll.NewProc("localai_v6_processor_groups")
 				if err := processorGroupsProc.Find(); err != nil {
@@ -222,8 +242,20 @@ func load() {
 			} else {
 				nativeMaxThreads = 8
 				nativeDLLVersion = "v5"
+				nativeKernelBuild = "v5"
 			}
-			procs = candidateProcs
+			for typ := range symbols {
+				matvecAddrs[typ] = candidateProcs[typ].Addr()
+			}
+			for typ := range matmulSymbols {
+				matmulAddrs[typ] = candidateProcs[typ|0x100].Addr()
+			}
+			if isV7 {
+				for typ := range matvecManySymbols {
+					matvecManyAddrs[typ] = candidateProcs[typ|0x200].Addr()
+				}
+			}
+			nativeDLLPath = candidate
 			loadErr = nil
 			return
 		}
@@ -252,8 +284,16 @@ func NativeMaxThreads() int {
 	return nativeMaxThreads
 }
 
-// NativeDLLVersion reports v7, v6, v5, or unavailable.
+// NativeDLLVersion reports the loaded ABI: v7, v6, v5, or unavailable.
+// The v9 FP32 kernel DLL implements ABI v7 and therefore reports "v7" here.
 func NativeDLLVersion() string { load(); return nativeDLLVersion }
+
+// NativeKernelBuild reports the kernel generation actually loaded
+// (v9, v7, v6, v5, or unavailable). v9 uses exact FP32 Q4_K/Q5_K activations.
+func NativeKernelBuild() string { load(); return nativeKernelBuild }
+
+// NativeDLLPath reports the path of the loaded native DLL, or "".
+func NativeDLLPath() string { load(); return nativeDLLPath }
 
 // NativeAffinityFailures reports failed SetThreadGroupAffinity attempts in v6.
 func NativeAffinityFailures() uint32 {
@@ -317,10 +357,8 @@ func NativePoolWorkerCounts() (matvec, matmul uint32) {
 
 func workerCount(requested int) int {
 	capacity := NativeMaxThreads()
-	if raw := os.Getenv("LOCALAI_CPU_THREADS"); raw != "" {
-		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
-			requested = n
-		}
+	if n, _ := hwprofile.CPUThreadsOverride(); n > 0 {
+		requested = n
 	}
 	// The DLL's topology is the theoretical machine capacity. The Go probe
 	// verifies which group/CPU assignments this process can actually use.
@@ -433,24 +471,46 @@ func MatVecInto(raw []byte, x, dst []float32, rows, cols int, typ uint32, thread
 		return false, fmt.Errorf("native quantized matvec size mismatch: raw=%d expected=%d x=%d cols=%d dst=%d rows=%d", len(raw), expectedBytes, len(x), cols, len(dst), rows)
 	}
 	load()
-	if loadErr != nil {
+	if loadErr != nil || int(typ) >= len(matvecAddrs) || matvecAddrs[typ] == 0 {
 		return false, nil
 	}
 	threads = workerCount(threads)
-	_, _, callErr := procs[typ].Call(
+	// Void export; GetLastError is not a reliable failure signal. Fixed-arity
+	// Syscall6 avoids LazyProc.Call's per-call variadic slice allocation.
+	_, _, _ = syscall.Syscall6(
+		matvecAddrs[typ],
+		6,
 		uintptr(unsafe.Pointer(&raw[0])),
 		uintptr(unsafe.Pointer(&x[0])),
 		uintptr(unsafe.Pointer(&dst[0])),
-		uintptr(rows), uintptr(cols), uintptr(threads),
+		uintptr(rows),
+		uintptr(cols),
+		uintptr(threads),
 	)
 	runtime.KeepAlive(raw)
 	runtime.KeepAlive(x)
 	runtime.KeepAlive(dst)
-	if callErr != syscall.Errno(0) {
-		// These exports return void; a nonzero last-error value is not a reliable
-		// failure signal, so do not treat it as a call failure.
-	}
 	return true, nil
+}
+
+func transposeRowsToTokens(src, dst []float32, rows, tokens int) {
+	if tokens == 1 || rows == 1 {
+		copy(dst[:rows*tokens], src[:rows*tokens])
+		return
+	}
+	const tile = 32
+	for r0 := 0; r0 < rows; r0 += tile {
+		rEnd := min(r0+tile, rows)
+		for t0 := 0; t0 < tokens; t0 += tile {
+			tEnd := min(t0+tile, tokens)
+			for r := r0; r < rEnd; r++ {
+				srcRow := src[r*tokens : r*tokens+tEnd]
+				for t := t0; t < tEnd; t++ {
+					dst[t*rows+r] = srcRow[t]
+				}
+			}
+		}
+	}
 }
 
 // MatVecManyInto computes the same independent MatVec operation for each
@@ -486,28 +546,30 @@ func MatVecManyInto(raw []byte, vectors []float32, rows, cols, tokens int, typ u
 			len(raw), expectedRaw, len(vectors), inputSize, len(nativeOut), outputSize, len(dst), outputSize)
 	}
 	load()
-	if loadErr != nil || nativeDLLVersion != "v7" || procs[typ|0x200] == nil {
+	if loadErr != nil || nativeDLLVersion != "v7" || int(typ) >= len(matvecManyAddrs) || matvecManyAddrs[typ] == 0 {
 		return false, nil
 	}
 	threads = workerCount(threads)
-	result, _, callErr := procs[typ|0x200].Call(
-		uintptr(unsafe.Pointer(&raw[0])), uintptr(unsafe.Pointer(&vectors[0])),
-		uintptr(unsafe.Pointer(&nativeOut[0])), uintptr(rows), uintptr(cols), uintptr(tokens), uintptr(threads),
+	result, _, _ := syscall.Syscall9(
+		matvecManyAddrs[typ],
+		7,
+		uintptr(unsafe.Pointer(&raw[0])),
+		uintptr(unsafe.Pointer(&vectors[0])),
+		uintptr(unsafe.Pointer(&nativeOut[0])),
+		uintptr(rows),
+		uintptr(cols),
+		uintptr(tokens),
+		uintptr(threads),
+		0,
+		0,
 	)
 	runtime.KeepAlive(raw)
 	runtime.KeepAlive(vectors)
 	runtime.KeepAlive(nativeOut)
-	if callErr != syscall.Errno(0) {
-		// The return value below is the ABI success signal; GetLastError is not.
-	}
 	if result == 0 {
 		return false, nil
 	}
-	for row := 0; row < rows; row++ {
-		for token := 0; token < tokens; token++ {
-			dst[token*rows+row] = nativeOut[row*tokens+token]
-		}
-	}
+	transposeRowsToTokens(nativeOut, dst, rows, tokens)
 	runtime.KeepAlive(dst)
 	return true, nil
 }
@@ -543,27 +605,29 @@ func MatMul(raw []byte, x []float32, rows, cols, tokens int, typ uint32, threads
 		return nil, false, fmt.Errorf("native quantized matmul size mismatch: raw=%d rows=%d cols=%d tokens=%d input=%d", len(raw), rows, cols, tokens, len(x))
 	}
 	load()
-	if loadErr != nil {
+	if loadErr != nil || int(typ) >= len(matmulAddrs) || matmulAddrs[typ] == 0 {
 		return nil, false, nil
 	}
 	threads = workerCount(threads)
 	nativeOut := make([]float32, nativeSize)
-	_, _, callErr := procs[typ|0x100].Call(
-		uintptr(unsafe.Pointer(&raw[0])), uintptr(unsafe.Pointer(&x[0])),
-		uintptr(unsafe.Pointer(&nativeOut[0])), uintptr(rows), uintptr(cols), uintptr(tokens), uintptr(threads),
+	_, _, _ = syscall.Syscall9(
+		matmulAddrs[typ],
+		7,
+		uintptr(unsafe.Pointer(&raw[0])),
+		uintptr(unsafe.Pointer(&x[0])),
+		uintptr(unsafe.Pointer(&nativeOut[0])),
+		uintptr(rows),
+		uintptr(cols),
+		uintptr(tokens),
+		uintptr(threads),
+		0,
+		0,
 	)
 	runtime.KeepAlive(raw)
 	runtime.KeepAlive(x)
 	runtime.KeepAlive(nativeOut)
-	if callErr != syscall.Errno(0) {
-		// Void export; GetLastError is not a reliable failure signal.
-	}
 	out = make([]float32, nativeSize)
-	for r := 0; r < rows; r++ {
-		for token := 0; token < tokens; token++ {
-			out[token*rows+r] = nativeOut[r*tokens+token]
-		}
-	}
+	transposeRowsToTokens(nativeOut, out, rows, tokens)
 	return out, true, nil
 }
 
@@ -597,25 +661,27 @@ func MatMulInto(raw []byte, x []float32, rows, cols, tokens int, typ uint32, thr
 		return false, fmt.Errorf("native quantized matmul-into size mismatch: raw=%d expected=%d input=%d/%d native=%d/%d dst=%d/%d", len(raw), expectedRaw, len(x), inputSize, len(nativeOut), outputSize, len(dst), outputSize)
 	}
 	load()
-	if loadErr != nil {
+	if loadErr != nil || int(typ) >= len(matmulAddrs) || matmulAddrs[typ] == 0 {
 		return false, nil
 	}
 	threads = workerCount(threads)
-	_, _, callErr := procs[typ|0x100].Call(
-		uintptr(unsafe.Pointer(&raw[0])), uintptr(unsafe.Pointer(&x[0])),
-		uintptr(unsafe.Pointer(&nativeOut[0])), uintptr(rows), uintptr(cols), uintptr(tokens), uintptr(threads),
+	_, _, _ = syscall.Syscall9(
+		matmulAddrs[typ],
+		7,
+		uintptr(unsafe.Pointer(&raw[0])),
+		uintptr(unsafe.Pointer(&x[0])),
+		uintptr(unsafe.Pointer(&nativeOut[0])),
+		uintptr(rows),
+		uintptr(cols),
+		uintptr(tokens),
+		uintptr(threads),
+		0,
+		0,
 	)
 	runtime.KeepAlive(raw)
 	runtime.KeepAlive(x)
 	runtime.KeepAlive(nativeOut)
-	if callErr != syscall.Errno(0) {
-		// Void export; GetLastError is not a reliable failure signal.
-	}
-	for row := 0; row < rows; row++ {
-		for token := 0; token < tokens; token++ {
-			dst[token*rows+row] = nativeOut[row*tokens+token]
-		}
-	}
+	transposeRowsToTokens(nativeOut, dst, rows, tokens)
 	return true, nil
 }
 

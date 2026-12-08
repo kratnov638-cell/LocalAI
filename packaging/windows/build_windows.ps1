@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [ValidateSet('All', 'Go', 'Python', 'Runtime')]
     [string]$Component = 'All',
@@ -158,6 +158,10 @@ function Build-NativeQuantIfAvailable([string]$DestinationRoot) {
     $OutputDll = Join-Path $DestinationRoot 'engine\native_quant_v7.dll'
     Write-Step 'Building native v7 AVX2 MatVecMany kernels with the installed MSVC toolchain'
     Invoke-Checked 'powershell.exe' @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $BuildScript, '-VisualStudioPath', $VisualStudioPath, '-OutputPath', $OutputDll) 'Building native v7 quantization DLL'
+    $BuildScript = Join-Path $ProjectRoot 'engine\build_native_quant_v9.ps1'
+    $OutputDll = Join-Path $DestinationRoot 'engine\native_quant_v9.dll'
+    Write-Step 'Building native v9 exact-FP32 AVX2 kernels (default) with the installed MSVC toolchain'
+    Invoke-Checked 'powershell.exe' @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $BuildScript, '-VisualStudioPath', $VisualStudioPath, '-OutputPath', $OutputDll) 'Building native v9 quantization DLL'
     $EngineDestination = Join-Path $DestinationRoot 'engine'
     $RuntimeDestination = Join-Path $DestinationRoot 'engine\generative\bin'
     foreach ($Name in @('msvcp140.dll', 'msvcp140_codecvt_ids.dll', 'vcruntime140.dll', 'vcruntime140_1.dll', 'vcomp140.dll')) {
@@ -295,10 +299,16 @@ function Copy-ProjectRuntime([string]$DestinationRoot) {
         New-Item -ItemType Directory -Force -Path $EngineDestination | Out-Null
         Copy-Item -LiteralPath $NativeV7Source -Destination $EngineDestination -Force
     }
+    $NativeV9Source = Join-Path $ProjectRoot 'engine\native_quant_v9.cpp'
+    if (Test-Path -LiteralPath $NativeV9Source -PathType Leaf) {
+        $EngineDestination = Join-Path $DestinationRoot 'engine'
+        New-Item -ItemType Directory -Force -Path $EngineDestination | Out-Null
+        Copy-Item -LiteralPath $NativeV9Source -Destination $EngineDestination -Force
+    }
 
     # Ship the optional AVX2/FMA kernels with a runtime CPU/OS feature guard in
     # the Go loader. Older CPUs never load this DLL and use portable Go kernels.
-    $NativeQuantSources = @('native_quant_v7.dll', 'native_quant_v6.dll', 'native_quant_v5.dll') | ForEach-Object { Join-Path $ProjectRoot "engine\$_" } | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf }
+    $NativeQuantSources = @('native_quant_v9.dll', 'native_quant_v7.dll', 'native_quant_v6.dll', 'native_quant_v5.dll') | ForEach-Object { Join-Path $ProjectRoot "engine\$_" } | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf }
     if ($NativeQuantSources) {
         $EngineDestination = Join-Path $DestinationRoot 'engine'
         New-Item -ItemType Directory -Force -Path $EngineDestination | Out-Null
@@ -338,6 +348,8 @@ function Test-Distribution([string]$DestinationRoot) {
         'engine\native_quant.cpp',
         'engine\native_quant_v6.cpp',
         'engine\native_quant_v7.cpp',
+        'engine\native_quant_v9.cpp',
+        'engine\native_quant_v9.dll',
         'engine\generative\bin\sd-cli.exe',
         'engine\generative\bin\ggml-vulkan.dll',
         'engine\generative\bin\msvcp140.dll',
@@ -354,10 +366,11 @@ function Test-Distribution([string]$DestinationRoot) {
         }
     }
 
+    $NativeQuantV9Packaged = Test-Path -LiteralPath (Join-Path $DestinationRoot 'engine\native_quant_v9.dll') -PathType Leaf
     $NativeQuantV7Packaged = Test-Path -LiteralPath (Join-Path $DestinationRoot 'engine\native_quant_v7.dll') -PathType Leaf
     $NativeQuantV6Packaged = Test-Path -LiteralPath (Join-Path $DestinationRoot 'engine\native_quant_v6.dll') -PathType Leaf
     $NativeQuantV5Packaged = Test-Path -LiteralPath (Join-Path $DestinationRoot 'engine\native_quant_v5.dll') -PathType Leaf
-    $NativeQuantPackaged = $NativeQuantV7Packaged -or $NativeQuantV6Packaged -or $NativeQuantV5Packaged
+    $NativeQuantPackaged = $NativeQuantV9Packaged -or $NativeQuantV7Packaged -or $NativeQuantV6Packaged -or $NativeQuantV5Packaged
     if ($NativeQuantPackaged) {
         foreach ($Name in @('msvcp140.dll', 'msvcp140_codecvt_ids.dll', 'vcruntime140.dll', 'vcruntime140_1.dll', 'vcomp140.dll')) {
             if (-not (Test-Path -LiteralPath (Join-Path $DestinationRoot $Name) -PathType Leaf)) {
@@ -392,13 +405,16 @@ function Test-Distribution([string]$DestinationRoot) {
     if ($null -eq $Hardware.profile -or $null -eq $Hardware.native_enabled) {
         throw 'Packaged Go engine hardware profile is incomplete.'
     }
-    if ($NativeQuantV7Packaged -and $Hardware.native_dll_version -ne 'v7') {
-        throw "Packaged v7 DLL was not selected by the Go loader (selected: $($Hardware.native_dll_version); status: $($Hardware.native_status))."
+    if (($NativeQuantV9Packaged -or $NativeQuantV7Packaged) -and $Hardware.native_dll_version -ne 'v7') {
+        throw "Packaged v7-ABI DLL was not selected by the Go loader (selected: $($Hardware.native_dll_version); status: $($Hardware.native_status))."
     }
-    if (-not $NativeQuantV7Packaged -and $NativeQuantV6Packaged -and $Hardware.native_dll_version -ne 'v6') {
+    if ($NativeQuantV9Packaged -and $Hardware.native_kernel -ne 'v9') {
+        throw "Packaged v9 FP32 DLL was not selected by the Go loader (kernel: $($Hardware.native_kernel); path: $($Hardware.native_dll_path))."
+    }
+    if (-not $NativeQuantV9Packaged -and -not $NativeQuantV7Packaged -and $NativeQuantV6Packaged -and $Hardware.native_dll_version -ne 'v6') {
         throw "Packaged v6 DLL was not selected by the Go loader (selected: $($Hardware.native_dll_version); status: $($Hardware.native_status))."
     }
-    Write-Host ("Hardware detection: arch={0}; CPUs={1}; AVX2={2}; FMA={3}; native DLL={4}; capacity={5}; groups={6}; affinity={7}/{8} succeeded/attempted; failures={9}" -f $Hardware.profile.architecture, $Hardware.profile.logical_cpus, $Hardware.profile.avx2, $Hardware.profile.fma, $Hardware.native_dll_version, $Hardware.native_max_threads, $Hardware.native_processor_groups, $Hardware.native_affinity.succeeded, $Hardware.native_affinity.attempted, $Hardware.native_affinity.failed) -ForegroundColor Green
+    Write-Host ("Hardware detection: arch={0}; CPUs={1}; AVX2={2}; FMA={3}; native DLL={4} (kernel {10}); capacity={5}; groups={6}; affinity={7}/{8} succeeded/attempted; failures={9}" -f $Hardware.profile.architecture, $Hardware.profile.logical_cpus, $Hardware.profile.avx2, $Hardware.profile.fma, $Hardware.native_dll_version, $Hardware.native_max_threads, $Hardware.native_processor_groups, $Hardware.native_affinity.succeeded, $Hardware.native_affinity.attempted, $Hardware.native_affinity.failed, $Hardware.native_kernel) -ForegroundColor Green
 
     $SdCli = Join-Path $DestinationRoot 'engine\generative\bin\sd-cli.exe'
     $DeviceInfo = New-Object System.Diagnostics.ProcessStartInfo
@@ -459,6 +475,9 @@ function Write-BuildManifest([string]$DestinationRoot) {
     if (Test-Path -LiteralPath (Join-Path $DestinationRoot 'engine\native_quant_v7.dll') -PathType Leaf) {
         $KeyFiles += 'engine\native_quant_v7.dll'
     }
+    if (Test-Path -LiteralPath (Join-Path $DestinationRoot 'engine\native_quant_v9.dll') -PathType Leaf) {
+        $KeyFiles += 'engine\native_quant_v9.dll'
+    }
     $Hashes = @()
     foreach ($Relative in $KeyFiles) {
         $Path = Join-Path $DestinationRoot $Relative
@@ -466,7 +485,8 @@ function Write-BuildManifest([string]$DestinationRoot) {
             $Hashes += [pscustomobject]@{ file = $Relative.Replace('\', '/'); sha256 = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash }
         }
     }
-    $NativeDLLVersion = if (Test-Path -LiteralPath (Join-Path $DestinationRoot 'engine\native_quant_v7.dll') -PathType Leaf) { 'v7' }
+    $NativeDLLVersion = if (Test-Path -LiteralPath (Join-Path $DestinationRoot 'engine\native_quant_v9.dll') -PathType Leaf) { 'v9' }
+    elseif (Test-Path -LiteralPath (Join-Path $DestinationRoot 'engine\native_quant_v7.dll') -PathType Leaf) { 'v7' }
     elseif (Test-Path -LiteralPath (Join-Path $DestinationRoot 'engine\native_quant_v6.dll') -PathType Leaf) { 'v6' }
     elseif (Test-Path -LiteralPath (Join-Path $DestinationRoot 'engine\native_quant_v5.dll') -PathType Leaf) { 'v5' }
     else { 'portable-go' }
@@ -482,10 +502,11 @@ function Write-BuildManifest([string]$DestinationRoot) {
         python = $PythonVersion
         nuitka = $NuitkaVersion
         runtime_packages = $RuntimePackages
-        native_avx2_dll_included = ((Test-Path -LiteralPath (Join-Path $DestinationRoot 'engine\native_quant_v5.dll') -PathType Leaf) -or (Test-Path -LiteralPath (Join-Path $DestinationRoot 'engine\native_quant_v6.dll') -PathType Leaf) -or (Test-Path -LiteralPath (Join-Path $DestinationRoot 'engine\native_quant_v7.dll') -PathType Leaf))
+        native_avx2_dll_included = ((Test-Path -LiteralPath (Join-Path $DestinationRoot 'engine\native_quant_v5.dll') -PathType Leaf) -or (Test-Path -LiteralPath (Join-Path $DestinationRoot 'engine\native_quant_v6.dll') -PathType Leaf) -or (Test-Path -LiteralPath (Join-Path $DestinationRoot 'engine\native_quant_v7.dll') -PathType Leaf) -or (Test-Path -LiteralPath (Join-Path $DestinationRoot 'engine\native_quant_v9.dll') -PathType Leaf))
         native_avx2_v5_dll_included = (Test-Path -LiteralPath (Join-Path $DestinationRoot 'engine\native_quant_v5.dll') -PathType Leaf)
         native_avx2_v6_dll_included = (Test-Path -LiteralPath (Join-Path $DestinationRoot 'engine\native_quant_v6.dll') -PathType Leaf)
         native_avx2_v7_dll_included = (Test-Path -LiteralPath (Join-Path $DestinationRoot 'engine\native_quant_v7.dll') -PathType Leaf)
+        native_avx2_v9_dll_included = (Test-Path -LiteralPath (Join-Path $DestinationRoot 'engine\native_quant_v9.dll') -PathType Leaf)
         native_avx2_dll_version = $NativeDLLVersion
         checksums = $Hashes
     }
@@ -547,6 +568,9 @@ elseif ($Component -eq 'Go') {
         Invoke-Checked $GoExe @('vet', '-unsafeptr=false', './cmd/...', './internal/...') 'Go vet'
     }
     Build-GoEngine (Join-Path $ResolvedOutput 'build\localai-engine.exe')
+    if ((Test-Path -LiteralPath (Join-Path $ResolvedOutput 'build-manifest.json') -PathType Leaf) -and $PythonExe -and (Test-Path -LiteralPath $PythonExe -PathType Leaf)) {
+        Write-BuildManifest $ResolvedOutput
+    }
 }
 elseif ($Component -eq 'Python') {
     if (-not $SkipTests) {
@@ -558,9 +582,15 @@ elseif ($Component -eq 'Python') {
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $ResolvedOutput) | Out-Null
     New-Item -ItemType Directory -Force -Path $ResolvedOutput | Out-Null
     Get-ChildItem -LiteralPath $StageRoot -Force | Copy-Item -Destination $ResolvedOutput -Recurse -Force
+    if (Test-Path -LiteralPath (Join-Path $ResolvedOutput 'build-manifest.json') -PathType Leaf) {
+        Write-BuildManifest $ResolvedOutput
+    }
 }
 else {
     Copy-ProjectRuntime $ResolvedOutput
+    if ((Test-Path -LiteralPath (Join-Path $ResolvedOutput 'build-manifest.json') -PathType Leaf) -and $PythonExe -and (Test-Path -LiteralPath $PythonExe -PathType Leaf)) {
+        Write-BuildManifest $ResolvedOutput
+    }
 }
 
 Write-Host "`nBuild component '$Component' completed." -ForegroundColor Green

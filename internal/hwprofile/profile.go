@@ -75,12 +75,34 @@ func Current() Profile {
 	}
 }
 
+// CPUThreadsOverride returns the parsed positive LOCALAI_CPU_THREADS override
+// (or 0 if unset/invalid) and whether a non-empty environment value is present,
+// without heap allocations on Windows.
+func CPUThreadsOverride() (n int, set bool) {
+	return platformCPUThreadsOverride()
+}
+
 // WorkerLimit honours a user override but never exceeds the process CPU quota.
 func WorkerLimit() int {
-	return workerLimitFor(runtime.GOMAXPROCS(0), platformAvailableLogicalCPUs(), os.Getenv("LOCALAI_CPU_THREADS"))
+	// Evaluate topology before GOMAXPROCS so multi-group Windows initialization
+	// raises GOMAXPROCS to the verified logical CPU count before we read it.
+	available := platformAvailableLogicalCPUs()
+	maxProcs := runtime.GOMAXPROCS(0)
+	override, _ := platformCPUThreadsOverride()
+	return workerLimitWithOverride(maxProcs, available, override)
 }
 
 func workerLimitFor(maxProcs, available int, override string) int {
+	parsed := 0
+	if override != "" {
+		if n, err := strconv.Atoi(override); err == nil && n > 0 {
+			parsed = n
+		}
+	}
+	return workerLimitWithOverride(maxProcs, available, parsed)
+}
+
+func workerLimitWithOverride(maxProcs, available, override int) int {
 	if maxProcs < 1 {
 		maxProcs = 1
 	}
@@ -89,10 +111,8 @@ func workerLimitFor(maxProcs, available int, override string) int {
 	}
 	capacity := min(maxProcs, available)
 	workers := capacity
-	if override != "" {
-		if n, err := strconv.Atoi(override); err == nil && n > 0 {
-			workers = n
-		}
+	if override > 0 {
+		workers = override
 	}
 	if workers > capacity {
 		workers = capacity

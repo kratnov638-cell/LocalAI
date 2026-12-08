@@ -121,7 +121,7 @@ TEXT ·probeR8Frame(SB), NOSPLIT, $8-80
 	MOVQ v+48(FP), R8
 	MOVSS factor+72(FP), X6
 	VBROADCASTSS X6, Y6
-	MOVSS beta+76(FP), X7
+	VMOVSS beta+76(FP), X7
 	VBROADCASTSS X7, Y7
 	MOVQ R8, ·zzR8(SB)
 	MOVQ 0(SP), R15
@@ -130,153 +130,301 @@ TEXT ·probeR8Frame(SB), NOSPLIT, $8-80
 
 // func updateAVX2(state, core, predicted, delta, qv, kv, v *float32,
 //     keyDim, valueDim int, factor, beta float32)
+//
+// Strip-mined across independent j columns (32-wide 4xYMM, 8-wide 1xYMM, 1-wide
+// scalar tail) so each 32-column state strip (16 KiB for keyDim=128) stays hot
+// in L1D across Phase 1 -> Phase 2 -> Phase 3 while predicted, delta, and core
+// accumulate purely in registers. Uses VMULPS + VADDPS (never FMA) and visits
+// i = 0 .. keyDim-1 in ascending order for 0-ULP bitwise parity with scalar Go.
 TEXT ·updateAVX2(SB), NOSPLIT, $8-80
-	// R15 is a general-purpose scratch register, but preserve it for ABI
-	// compatibility with any caller that keeps a value live across the call.
 	MOVQ R15, 0(SP)
 	MOVQ state+0(FP), AX
 	MOVQ core+8(FP), BX
 	MOVQ predicted+16(FP), CX
+	MOVQ delta+24(FP), DX
 	MOVQ qv+32(FP), SI
 	MOVQ kv+40(FP), DI
 	MOVQ v+48(FP), R8
 	MOVQ keyDim+56(FP), R9
 	MOVQ valueDim+64(FP), R10
-	MOVSS factor+72(FP), X6
+
+	XORQ R13, R13
+
+// ============================================================================
+// 32-column strip loop (4 x YMM = 32 float32 lanes)
+// ============================================================================
+ssm_strip32_loop:
+	LEAQ 32(R13), R15
+	CMPQ R15, R10
+	JG ssm_strip8_loop
+
+	VMOVSS factor+72(FP), X6
 	VBROADCASTSS X6, Y6
-	MOVSS beta+76(FP), X7
+	VXORPS Y8, Y8, Y8
+	VXORPS Y9, Y9, Y9
+	VXORPS Y10, Y10, Y10
+	VXORPS Y11, Y11, Y11
+
+	LEAQ (AX)(R13*4), R12
+	MOVQ R10, R15
+	SHLQ $2, R15
+	XORQ R11, R11
+
+ssm_strip32_p1:
+	CMPQ R11, R9
+	JGE ssm_strip32_p2
+	VMOVSS (DI)(R11*4), X0
+	VBROADCASTSS X0, Y0
+
+	VMOVUPS 0(R12), Y1
+	VMOVUPS 32(R12), Y2
+	VMOVUPS 64(R12), Y3
+	VMOVUPS 96(R12), Y4
+
+	VMULPS Y6, Y1, Y1
+	VMULPS Y6, Y2, Y2
+	VMULPS Y6, Y3, Y3
+	VMULPS Y6, Y4, Y4
+
+	VMOVUPS Y1, 0(R12)
+	VMOVUPS Y2, 32(R12)
+	VMOVUPS Y3, 64(R12)
+	VMOVUPS Y4, 96(R12)
+
+	VMULPS Y0, Y1, Y1
+	VMULPS Y0, Y2, Y2
+	VMULPS Y0, Y3, Y3
+	VMULPS Y0, Y4, Y4
+
+	VADDPS Y1, Y8, Y8
+	VADDPS Y2, Y9, Y9
+	VADDPS Y3, Y10, Y10
+	VADDPS Y4, Y11, Y11
+
+	ADDQ R15, R12
+	INCQ R11
+	JMP ssm_strip32_p1
+
+ssm_strip32_p2:
+	LEAQ (CX)(R13*4), R15
+	VMOVUPS Y8, 0(R15)
+	VMOVUPS Y9, 32(R15)
+	VMOVUPS Y10, 64(R15)
+	VMOVUPS Y11, 96(R15)
+
+	VMOVSS beta+76(FP), X7
 	VBROADCASTSS X7, Y7
 
-// Phase 1: state[i,j] *= factor; predicted[j] += state[i,j] * kv[i].
-	XORQ R11, R11
-ssm_decay_i:
-	CMPQ R9, R11
-	JGE ssm_delta_begin
-	MOVQ R11, R12
-	IMULQ R10, R12
-	SHLQ $2, R12
-	ADDQ AX, R12
-	MOVSS (DI)(R11*4), X0
-	VBROADCASTSS X0, Y0
-	XORQ R13, R13
-ssm_decay_j_vec:
-	LEAQ 8(R13), R15
-	CMPQ R10, R15
-	JG ssm_decay_j_tail
-	VMOVUPS (R12)(R13*4), Y1
-	VMULPS Y6, Y1, Y2
-	VMOVUPS Y2, (R12)(R13*4)
-	VMULPS Y0, Y2, Y4
-	VMOVUPS (CX)(R13*4), Y3
-	VADDPS Y4, Y3, Y3
-	VMOVUPS Y3, (CX)(R13*4)
-	ADDQ $8, R13
-	JMP ssm_decay_j_vec
-ssm_decay_j_tail:
-	CMPQ R10, R13
-	JGE ssm_decay_next_i
-	MOVSS (R12)(R13*4), X1
-	VMULSS X6, X1, X1
-	MOVSS X1, (R12)(R13*4)
-	MOVSS (CX)(R13*4), X2
-	VMULSS X0, X1, X3
-	VADDSS X3, X2, X2
-	MOVSS X2, (CX)(R13*4)
-	INCQ R13
-	JMP ssm_decay_j_tail
-ssm_decay_next_i:
-	INCQ R11
-	JMP ssm_decay_i
+	LEAQ (R8)(R13*4), R15
+	VMOVUPS 0(R15), Y1
+	VMOVUPS 32(R15), Y2
+	VMOVUPS 64(R15), Y3
+	VMOVUPS 96(R15), Y4
 
-// Phase 2: delta[j] = (v[j] - predicted[j]) * beta.
-ssm_delta_begin:
-	MOVQ CX, R12
-	MOVQ delta+24(FP), CX
-	XORQ R13, R13
-ssm_delta_vec:
-	LEAQ 8(R13), R15
-	CMPQ R10, R15
-	JG ssm_delta_tail
-		VMOVUPS (R8), Y1
-		VMOVUPS (R12), Y2
-	VSUBPS Y2, Y1, Y3
-	VMULPS Y7, Y3, Y4
-	VMOVUPS X4, (CX)
-	VEXTRACTF128 $1, Y4, X5
-	VMOVUPS X5, 16(CX)
-		ADDQ $32, R8
-		ADDQ $32, R12
-	ADDQ $32, CX
-	ADDQ $8, R13
-	JMP ssm_delta_vec
-ssm_delta_tail:
-	CMPQ R10, R13
-	JGE ssm_done
-		MOVSS (R8), X1
-		MOVSS (R12), X2
-	VSUBSS X2, X1, X3
-	VMULSS X7, X3, X3
-	MOVSS X3, (CX)
-		ADDQ $4, R8
-		ADDQ $4, R12
-	ADDQ $4, CX
-	INCQ R13
-	JMP ssm_delta_tail
+	VSUBPS Y8, Y1, Y8
+	VSUBPS Y9, Y2, Y9
+	VSUBPS Y10, Y3, Y10
+	VSUBPS Y11, Y4, Y11
 
-// Phase 3: state += kv[i]*delta; core += state*qv[i].
-ssm_update_begin:
-	MOVQ delta+24(FP), DX
-	MOVQ BX, CX
+	VMULPS Y7, Y8, Y8
+	VMULPS Y7, Y9, Y9
+	VMULPS Y7, Y10, Y10
+	VMULPS Y7, Y11, Y11
+
+	LEAQ (DX)(R13*4), R15
+	VMOVUPS Y8, 0(R15)
+	VMOVUPS Y9, 32(R15)
+	VMOVUPS Y10, 64(R15)
+	VMOVUPS Y11, 96(R15)
+
+	LEAQ (BX)(R13*4), R15
+	VMOVUPS 0(R15), Y12
+	VMOVUPS 32(R15), Y13
+	VMOVUPS 64(R15), Y14
+	VMOVUPS 96(R15), Y7
+
+	LEAQ (AX)(R13*4), R12
+	MOVQ R10, R15
+	SHLQ $2, R15
 	XORQ R11, R11
-ssm_update_i:
-	CMPQ R9, R11
-		JGE ssm_update_begin
-	MOVQ R11, R12
-	IMULQ R10, R12
-	SHLQ $2, R12
-	ADDQ AX, R12
-	MOVSS (DI)(R11*4), X0
+
+ssm_strip32_p3:
+	CMPQ R11, R9
+	JGE ssm_strip32_done
+	VMOVSS (DI)(R11*4), X0
 	VBROADCASTSS X0, Y0
-	MOVSS (SI)(R11*4), X1
+	VMOVSS (SI)(R11*4), X1
 	VBROADCASTSS X1, Y1
-	XORQ R13, R13
-	MOVQ BX, CX
-ssm_update_j_vec:
-	LEAQ 8(R13), R15
-	CMPQ R10, R15
-	JG ssm_update_j_tail
-	VMOVUPS (R12)(R13*4), Y2
-	VMOVUPS (DX)(R13*4), Y3
-	VMULPS Y0, Y3, Y4
-	VADDPS Y4, Y2, Y2
-	VMOVUPS Y2, (R12)(R13*4)
-	VMULPS Y1, Y2, Y5
-	VMOVUPS (CX), Y6
-	VADDPS Y5, Y6, Y6
-	VMOVUPS X6, (CX)
-	VEXTRACTF128 $1, Y6, X8
-	VMOVUPS X8, 16(CX)
-	ADDQ $32, CX
-	ADDQ $8, R13
-	JMP ssm_update_j_vec
-ssm_update_j_tail:
-	CMPQ R10, R13
-	JGE ssm_update_next_i
-	MOVSS (R12)(R13*4), X2
-	MOVSS (DX)(R13*4), X3
-	VMULSS X0, X3, X4
-	VADDSS X4, X2, X2
-	MOVSS X2, (R12)(R13*4)
-	MOVSS (CX), X5
-	VMULSS X1, X2, X6
-	VADDSS X6, X5, X5
-	MOVSS X5, (CX)
-	ADDQ $4, CX
-	INCQ R13
-	JMP ssm_update_j_tail
-ssm_update_next_i:
+
+	VMOVUPS 0(R12), Y2
+	VMOVUPS 32(R12), Y4
+	VMULPS Y8, Y0, Y3
+	VMULPS Y9, Y0, Y5
+	VADDPS Y3, Y2, Y2
+	VADDPS Y5, Y4, Y4
+	VMOVUPS Y2, 0(R12)
+	VMOVUPS Y4, 32(R12)
+	VMULPS Y1, Y2, Y3
+	VMULPS Y1, Y4, Y5
+	VADDPS Y3, Y12, Y12
+	VADDPS Y5, Y13, Y13
+
+	VMOVUPS 64(R12), Y2
+	VMOVUPS 96(R12), Y4
+	VMULPS Y10, Y0, Y3
+	VMULPS Y11, Y0, Y5
+	VADDPS Y3, Y2, Y2
+	VADDPS Y5, Y4, Y4
+	VMOVUPS Y2, 64(R12)
+	VMOVUPS Y4, 96(R12)
+	VMULPS Y1, Y2, Y3
+	VMULPS Y1, Y4, Y5
+	VADDPS Y3, Y14, Y14
+	VADDPS Y5, Y7, Y7
+
+	ADDQ R15, R12
 	INCQ R11
-	JMP ssm_update_i
+	JMP ssm_strip32_p3
+
+ssm_strip32_done:
+	LEAQ (BX)(R13*4), R15
+	VMOVUPS Y12, 0(R15)
+	VMOVUPS Y13, 32(R15)
+	VMOVUPS Y14, 64(R15)
+	VMOVUPS Y7, 96(R15)
+
+	ADDQ $32, R13
+	JMP ssm_strip32_loop
+
+// ============================================================================
+// 8-column strip loop (1 x YMM = 8 float32 lanes)
+// ============================================================================
+ssm_strip8_loop:
+	LEAQ 8(R13), R15
+	CMPQ R15, R10
+	JG ssm_tail_loop
+
+	VMOVSS factor+72(FP), X6
+	VBROADCASTSS X6, Y6
+	VXORPS Y8, Y8, Y8
+
+	LEAQ (AX)(R13*4), R12
+	MOVQ R10, R15
+	SHLQ $2, R15
+	XORQ R11, R11
+
+ssm_strip8_p1:
+	CMPQ R11, R9
+	JGE ssm_strip8_p2
+	VMOVSS (DI)(R11*4), X0
+	VBROADCASTSS X0, Y0
+	VMOVUPS 0(R12), Y1
+	VMULPS Y6, Y1, Y1
+	VMOVUPS Y1, 0(R12)
+	VMULPS Y0, Y1, Y2
+	VADDPS Y2, Y8, Y8
+	ADDQ R15, R12
+	INCQ R11
+	JMP ssm_strip8_p1
+
+ssm_strip8_p2:
+	VMOVUPS Y8, (CX)(R13*4)
+	VMOVSS beta+76(FP), X7
+	VBROADCASTSS X7, Y7
+	VMOVUPS (R8)(R13*4), Y1
+	VSUBPS Y8, Y1, Y8
+	VMULPS Y7, Y8, Y8
+	VMOVUPS Y8, (DX)(R13*4)
+
+	VMOVUPS (BX)(R13*4), Y12
+	LEAQ (AX)(R13*4), R12
+	MOVQ R10, R15
+	SHLQ $2, R15
+	XORQ R11, R11
+
+ssm_strip8_p3:
+	CMPQ R11, R9
+	JGE ssm_strip8_done
+	VMOVSS (DI)(R11*4), X0
+	VBROADCASTSS X0, Y0
+	VMOVSS (SI)(R11*4), X1
+	VBROADCASTSS X1, Y1
+	VMOVUPS 0(R12), Y2
+	VMULPS Y8, Y0, Y3
+	VADDPS Y3, Y2, Y2
+	VMOVUPS Y2, 0(R12)
+	VMULPS Y1, Y2, Y3
+	VADDPS Y3, Y12, Y12
+	ADDQ R15, R12
+	INCQ R11
+	JMP ssm_strip8_p3
+
+ssm_strip8_done:
+	VMOVUPS Y12, (BX)(R13*4)
+	ADDQ $8, R13
+	JMP ssm_strip8_loop
+
+// ============================================================================
+// 1-column scalar tail loop (XMM scalar lanes)
+// ============================================================================
+ssm_tail_loop:
+	CMPQ R13, R10
+	JGE ssm_done
+
+	VMOVSS factor+72(FP), X6
+	VXORPS X8, X8, X8
+
+	LEAQ (AX)(R13*4), R12
+	MOVQ R10, R15
+	SHLQ $2, R15
+	XORQ R11, R11
+
+ssm_tail_p1:
+	CMPQ R11, R9
+	JGE ssm_tail_p2
+	VMOVSS (DI)(R11*4), X0
+	VMOVSS 0(R12), X1
+	VMULSS X6, X1, X1
+	VMOVSS X1, 0(R12)
+	VMULSS X0, X1, X2
+	VADDSS X2, X8, X8
+	ADDQ R15, R12
+	INCQ R11
+	JMP ssm_tail_p1
+
+ssm_tail_p2:
+	VMOVSS X8, (CX)(R13*4)
+	VMOVSS beta+76(FP), X7
+	VMOVSS (R8)(R13*4), X1
+	VSUBSS X8, X1, X8
+	VMULSS X7, X8, X8
+	VMOVSS X8, (DX)(R13*4)
+
+	VMOVSS (BX)(R13*4), X12
+	LEAQ (AX)(R13*4), R12
+	MOVQ R10, R15
+	SHLQ $2, R15
+	XORQ R11, R11
+
+ssm_tail_p3:
+	CMPQ R11, R9
+	JGE ssm_tail_done
+	VMOVSS (DI)(R11*4), X0
+	VMOVSS (SI)(R11*4), X1
+	VMOVSS 0(R12), X2
+	VMULSS X8, X0, X3
+	VADDSS X3, X2, X2
+	VMOVSS X2, 0(R12)
+	VMULSS X1, X2, X3
+	VADDSS X3, X12, X12
+	ADDQ R15, R12
+	INCQ R11
+	JMP ssm_tail_p3
+
+ssm_tail_done:
+	VMOVSS X12, (BX)(R13*4)
+	INCQ R13
+	JMP ssm_tail_loop
 
 ssm_done:
 	VZEROUPPER

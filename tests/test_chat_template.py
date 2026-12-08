@@ -150,6 +150,48 @@ class ChatTemplateTests(unittest.TestCase):
         text = 'def first():\n    return 1\n\ndef second():\n    return 2'
         self.assertIsNone(truncate_repeated_function_definition(text))
 
+    def test_indented_class_methods_with_same_name_are_not_truncated(self):
+        text = (
+            '```python\n'
+            'class First:\n'
+            '    def __init__(self, x):\n'
+            '        self.x = x\n\n'
+            'class Second:\n'
+            '    def __init__(self, y):\n'
+            '        self.y = y\n'
+            '```'
+        )
+        self.assertIsNone(truncate_repeated_function_definition(text))
+
+    def test_qwen_strips_historical_think_blocks_from_prior_turns(self):
+        metadata = {
+            'tokenizer.ggml.pre': 'qwen35',
+            'tokenizer.chat_template': "{{ '<think>\\n' }}",
+        }
+        prompt = format_chat([
+            {'role': 'user', 'content': 'Первый вопрос'},
+            {'role': 'assistant', 'content': '<think>\nЧерновик рассуждений\n</think>\n\nЧистый ответ'},
+            {'role': 'user', 'content': 'Второй вопрос'},
+        ], metadata)
+        self.assertNotIn('Черновик рассуждений', prompt)
+        self.assertIn('<|im_start|>assistant\nЧистый ответ<|im_end|>\n', prompt)
+        self.assertTrue(prompt.endswith('<|im_start|>assistant\n<think>\n\n</think>\n\n'))
+
+    def test_mistral_template_formats_inst_tags(self):
+        metadata = {
+            'general.architecture': 'mistral',
+            'tokenizer.ggml.tokens': ['<unk>', '<s>', '</s>'],
+            'tokenizer.ggml.bos_token_id': 1,
+            'tokenizer.ggml.eos_token_id': 2,
+        }
+        prompt = format_chat([
+            {'role': 'system', 'content': 'Be concise.'},
+            {'role': 'user', 'content': 'Hello'},
+            {'role': 'assistant', 'content': 'Hi!'},
+            {'role': 'user', 'content': 'Next?'},
+        ], metadata)
+        self.assertEqual(prompt, '<s>[INST] Be concise.\n\nHello [/INST] Hi!</s>[INST] Next? [/INST]')
+
     def test_qwen35_disables_thinking_for_user_facing_generation(self):
         metadata = {
             'tokenizer.ggml.pre': 'qwen35',

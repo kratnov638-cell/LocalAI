@@ -196,6 +196,68 @@ class GenerativeEngineTests(unittest.TestCase):
                 with self.assertRaisesRegex(GenerativeModelError, "CLIP-L.*CLIP-G.*VAE"):
                     engine.generate(model, "a test image", root / "out.png")
 
+    def test_inspects_anima_safetensors_and_rejects_companion_components(self):
+        import json
+
+        def write_safetensors(path: Path, keys: list[str]):
+            header = {k: {"dtype": "BF16", "shape": [1], "data_offsets": [0, 2]} for k in keys}
+            encoded = json.dumps(header).encode("utf-8")
+            with path.open("wb") as handle:
+                handle.write(struct.pack("<Q", len(encoded)))
+                handle.write(encoded)
+                handle.write(b"\x00" * (1024 * 1024))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            anima_dir = root / "anima-turbo-v1.2"
+            anima_dir.mkdir()
+            diffusion = anima_dir / "anima-turbo-v1.2.safetensors"
+            llm = anima_dir / "qwen_3_06b_base.safetensors"
+            vae = anima_dir / "qwen_image_vae.safetensors"
+            write_safetensors(diffusion, [
+                "model.diffusion_model.llm_adapter.embed.weight",
+                "model.diffusion_model.x_embedder.proj.1.weight",
+                "model.diffusion_model.blocks.0.cross_attn.q_proj.weight",
+            ])
+            write_safetensors(llm, [
+                "model.embed_tokens.weight",
+                "model.layers.0.self_attn.q_proj.weight",
+            ])
+            write_safetensors(vae, [
+                "conv1.weight",
+                "decoder.conv1.weight",
+            ])
+            engine = GenerativeEngine(root, root)
+            info = engine.inspect_model(diffusion)
+            self.assertEqual(info.architecture, "anima")
+            self.assertEqual(info.tensor_count, 3)
+            self.assertEqual(engine.find_image_model(), diffusion.resolve())
+            self.assertEqual(engine._find_anima_components(anima_dir), (llm.resolve(), vae.resolve()))
+            with self.assertRaisesRegex(GenerativeModelError, "текстовый энкодер"):
+                engine.inspect_model(llm)
+            with self.assertRaisesRegex(GenerativeModelError, "VAE"):
+                engine.inspect_model(vae)
+
+    def test_anima_uses_lower_vulkan_budget_for_4gb_cards(self):
+        self.assertEqual(
+            GenerativeEngine._backend_args(True, anima=True),
+            ["--backend", "diffusion=vulkan0,te=cpu,vae=vulkan0", "--max-vram", "vulkan0=2.7", "--auto-fit", "on"],
+        )
+
+    def test_installed_anima_turbo_model_is_detected_when_present(self):
+        model = Path(r"C:\LLM\anima-turbo-v1.2\anima-turbo-v1.2.safetensors")
+        if not model.is_file():
+            self.skipTest("Local anima-turbo-v1.2.safetensors is not available")
+        engine = GenerativeEngine(Path(__file__).resolve().parents[1])
+        info = engine.inspect_model(model)
+        self.assertEqual(info.architecture, "anima")
+        self.assertGreater(info.tensor_count, 500)
+        llm, vae = engine._find_anima_components(model.parent)
+        self.assertIsNotNone(llm)
+        self.assertIsNotNone(vae)
+        self.assertEqual(llm.name, "qwen_3_06b_base.safetensors")
+        self.assertEqual(vae.name, "qwen_image_vae.safetensors")
+
 
 class ImageGenerationLanguageTests(unittest.TestCase):
     @classmethod
@@ -257,7 +319,12 @@ class ImageGenerationLanguageTests(unittest.TestCase):
             self.assertEqual(page.option_labels[0].text(), "Ширина")
             self.assertEqual(page.generate_button.text(), "Сгенерировать изображение")
             self.assertEqual(page.preview.text(), "Здесь появится готовое изображение")
+            self.assertEqual(page.seed.value(), -1)
+            out_path = page._build_output_path(Path(tmp), Path(r"C:\LLM\anima-turbo-v1.2\anima-turbo-v1.2.safetensors"))
+            self.assertRegex(out_path.name, r"^anima-turbo-v1\.2_\d{8}_\d{6}_\d{4}\.png$")
             page.close()
+            page.deleteLater()
+            self.application.processEvents()
 
     def test_worker_does_not_forward_ui_language_to_generation_engine(self):
         from app.image_generation import ImageGenerationWorker

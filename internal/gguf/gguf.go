@@ -58,6 +58,7 @@ type File struct {
 	Alignment    uint64
 	file         *os.File
 	size         int64
+	resident     []byte
 	mapped       []byte
 	unmap        func() error
 	mapAttempted bool
@@ -91,14 +92,13 @@ func Open(path string) (*File, error) {
 	return g, nil
 }
 
-// Close releases the file and mmap. The caller must first stop all inference
-// and finish every operation using data returned by ReadTensor or TensorData;
-// those APIs intentionally return zero-copy slices whose lifetime is bounded
-// by the owning File.
+// Close releases the file, resident model buffer and mmap. The caller must
+// first stop all inference and finish every operation using data returned by
+// ReadTensor or TensorData; zero-copy views are bounded by the owning File.
 func (g *File) Close() error {
 	g.packedMu.Lock()
 	defer g.packedMu.Unlock()
-	if g.file == nil && g.unmap == nil {
+	if g.file == nil && g.unmap == nil && g.resident == nil && len(g.packed) == 0 {
 		return nil
 	}
 	var unmapErr error
@@ -111,6 +111,7 @@ func (g *File) Close() error {
 			g.unmap = nil
 		}
 	}
+	g.resident = nil
 	g.packed = nil
 	g.packedBytes = 0
 	var closeErr error
@@ -519,11 +520,18 @@ func tensorBytes(t Tensor) (uint64, bool, error) {
 	return blocks * s, true, nil
 }
 
-func (g *File) mappedTensor(t Tensor) ([]byte, bool) {
+func (g *File) tensorView(t Tensor) ([]byte, bool, bool) {
 	g.packedMu.Lock()
 	defer g.packedMu.Unlock()
+	if g.resident != nil {
+		if t.Offset > uint64(len(g.resident)) || t.Bytes > uint64(len(g.resident))-t.Offset || t.Offset > uint64(math.MaxInt) || t.Bytes > uint64(math.MaxInt) {
+			return nil, true, false
+		}
+		start := int(t.Offset)
+		return g.resident[start : start+int(t.Bytes)], true, true
+	}
 	if g.file == nil {
-		return nil, false
+		return nil, false, false
 	}
 	if !g.mapAttempted {
 		g.mapAttempted = true
@@ -532,20 +540,20 @@ func (g *File) mappedTensor(t Tensor) ([]byte, bool) {
 		}
 	}
 	if g.mapped == nil {
-		return nil, false
+		return nil, false, false
 	}
 	if t.Offset > uint64(math.MaxInt) || t.Bytes > uint64(math.MaxInt) || t.Offset > math.MaxUint64-t.Bytes {
-		return nil, false
+		return nil, false, false
 	}
 	endOffset := t.Offset + t.Bytes
 	if endOffset > uint64(len(g.mapped)) {
-		return nil, false
+		return nil, false, false
 	}
 	start, end := int(t.Offset), int(endOffset)
 	if start < 0 || end < start || end > len(g.mapped) {
-		return nil, false
+		return nil, false, false
 	}
-	return g.mapped[start:end], true
+	return g.mapped[start:end], false, true
 }
 
 func (g *File) ReadTensor(name string) ([]byte, error) {
@@ -559,8 +567,10 @@ func (g *File) ReadTensor(name string) ([]byte, error) {
 	if t.Bytes > uint64(math.MaxInt) {
 		return nil, errors.New("tensor too large for a single allocation")
 	}
-	if view, ok := g.mappedTensor(t); ok {
+	if view, resident, ok := g.tensorView(t); ok {
 		return view, nil
+	} else if resident {
+		return nil, fmt.Errorf("tensor %q is outside the resident GGUF buffer", name)
 	}
 	b := make([]byte, int(t.Bytes))
 	if t.Offset > math.MaxInt64 {
@@ -581,10 +591,10 @@ func (g *File) ReadTensor(name string) ([]byte, error) {
 	return b, nil
 }
 
-// TensorData returns a zero-copy read-only view into the mapped GGUF file when
-// the platform supports mapping. The view remains valid only until File.Close;
-// callers must not close the File while using the returned slice. The bounded
-// packed-copy cache remains as a fallback when mapping is unavailable.
+// TensorData returns a zero-copy read-only view into the resident GGUF buffer
+// after LoadIntoRAM. Before that call it can use a read-only mmap and then the
+// bounded packed-copy cache as compatibility fallbacks. The view remains valid
+// only until File.Close.
 func (g *File) TensorData(name string) ([]byte, error) {
 	t, ok := g.Tensors[name]
 	if !ok {
@@ -593,8 +603,10 @@ func (g *File) TensorData(name string) ([]byte, error) {
 	if t.Bytes == 0 || t.Bytes > uint64(math.MaxInt) {
 		return nil, fmt.Errorf("tensor %q has unsupported size/type", name)
 	}
-	if view, ok := g.mappedTensor(t); ok {
+	if view, resident, ok := g.tensorView(t); ok {
 		return view, nil
+	} else if resident {
+		return nil, fmt.Errorf("tensor %q is outside the resident GGUF buffer", name)
 	}
 	g.packedMu.Lock()
 	defer g.packedMu.Unlock()
@@ -607,8 +619,8 @@ func (g *File) TensorData(name string) ([]byte, error) {
 	if g.packedBytes >= g.packedLimit || t.Bytes > g.packedLimit-g.packedBytes {
 		return nil, nil
 	}
-	// mappedTensor has already attempted mmap and failed. Do not call
-	// ReadTensor here: it calls mappedTensor again and would recursively lock
+	// tensorView has already attempted mmap and failed. Do not call
+	// ReadTensor here: it calls tensorView again and would recursively lock
 	// packedMu on platforms/files where mapping is unavailable.
 	if t.Offset > math.MaxInt64 {
 		return nil, errors.New("tensor offset exceeds file API range")
@@ -638,6 +650,14 @@ func (g *File) ReadAt(name string, offset uint64, dst []byte) error {
 	}
 	g.packedMu.Lock()
 	defer g.packedMu.Unlock()
+	if g.resident != nil {
+		start := t.Offset + offset
+		if start > uint64(len(g.resident)) || uint64(len(dst)) > uint64(len(g.resident))-start {
+			return errors.New("tensor read exceeds resident GGUF buffer")
+		}
+		copy(dst, g.resident[int(start):int(start)+len(dst)])
+		return nil
+	}
 	if g.file == nil {
 		return errors.New("GGUF file is closed")
 	}
@@ -719,8 +739,10 @@ func NativeBatchWorkers(rows uint64, typ uint32, requested int) int {
 	if capacity < 1 {
 		capacity = 1
 	}
-	if requested < 1 && os.Getenv("LOCALAI_CPU_THREADS") != "" {
-		requested = nativequant.NativeWorkers(0)
+	if requested < 1 {
+		if _, set := hwprofile.CPUThreadsOverride(); set {
+			requested = nativequant.NativeWorkers(0)
+		}
 	}
 	// MatVecManyInto applies the final DLL/CPU clamp itself. Avoid calling
 	// NativeWorkers here as that would repeat the topology probe for every
@@ -739,9 +761,9 @@ func checkedIntProduct(a, b int) (int, error) {
 	return a * b, nil
 }
 
-// MatVec computes W*x for a GGUF matrix stored as [out,in]. It keeps packed
-// weights on disk, dispatches supported quant formats to the existing native
-// AVX2 DLL in bounded row chunks, and retains the scalar Go fallback.
+// MatVec computes W*x for a GGUF matrix stored as [out,in]. Production
+// inference calls LoadIntoRAM first, so packed weights are read from the
+// resident GGUF buffer. The direct API retains mmap/file fallbacks.
 func (g *File) MatVec(name string, x []float32, workers int) ([]float32, error) {
 	t, ok := g.Tensors[name]
 	if !ok {
@@ -793,9 +815,9 @@ func (g *File) MatVecInto(name string, x []float32, workers int, dst []float32) 
 	if rowBytes > uint64(int(^uint(0)>>1)) {
 		return errors.New("packed row size exceeds platform int")
 	}
-	// TensorData returns a mapped view when possible, independently of whether
-	// the native DLL supports this CPU. Keep the packed bytes quantized; the Go
-	// fallback below decodes only bounded row chunks.
+	// TensorData returns a view into resident or mapped GGUF bytes when possible,
+	// independently of whether the native DLL supports this CPU. Keep bytes
+	// quantized; the Go fallback below decodes only bounded row chunks.
 	raw, err := g.TensorData(name)
 	if err != nil {
 		return err
@@ -808,7 +830,6 @@ func (g *File) MatVecInto(name string, x []float32, workers int, dst []float32) 
 		if version := nativequant.NativeDLLVersion(); version == "v6" || version == "v7" {
 			capacity := nativequant.NativeWorkers(0)
 			workers = selectNativeWorkers(rows, t.Type, requestedWorkers, capacity)
-			workers = nativequant.NativeWorkers(workers)
 		} else {
 			if workers < 1 {
 				workers = defaultNativeWorkers(rows, t.Type)
@@ -934,9 +955,9 @@ func (g *File) MatVecInto(name string, x []float32, workers int, dst []float32) 
 }
 
 // MatMul computes W*X where W is a GGUF [out,in] matrix and X is a row-major
-// [tokens,in] matrix. The result is row-major [tokens,out]. Packed quantized
-// weights are read in bounded row chunks and dispatched to the existing native
-// AVX2/FMA DLL; unsupported formats use the scalar Go fallback.
+// [tokens,in] matrix. The result is row-major [tokens,out]. Production
+// inference reads packed weights from the resident GGUF buffer; unsupported
+// formats use the scalar Go fallback.
 func (g *File) MatMul(name string, vectors [][]float32, workers int) ([][]float32, error) {
 	t, ok := g.Tensors[name]
 	if !ok {
@@ -985,7 +1006,6 @@ func (g *File) MatMul(name string, vectors [][]float32, workers int) ([][]float3
 	if nativeDLLUsesScalableWorkerPolicy(nativequant.NativeDLLVersion()) {
 		capacity := nativequant.NativeWorkers(0)
 		workers = selectNativeWorkers(uint64(rows), t.Type, requestedWorkers, capacity)
-		workers = nativequant.NativeWorkers(workers)
 	} else {
 		if workers < 1 {
 			workers = defaultNativeWorkers(uint64(rows), t.Type)
@@ -1145,7 +1165,6 @@ func (g *File) MatMulInto(name string, vectors [][]float32, workers int, inputSc
 	if nativeDLLUsesScalableWorkerPolicy(nativequant.NativeDLLVersion()) {
 		capacity := nativequant.NativeWorkers(0)
 		workers = selectNativeWorkers(uint64(rows), t.Type, requestedWorkers, capacity)
-		workers = nativequant.NativeWorkers(workers)
 	} else {
 		if workers < 1 {
 			workers = defaultNativeWorkers(uint64(rows), t.Type)

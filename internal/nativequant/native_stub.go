@@ -10,6 +10,8 @@ func Status() error { return errors.New("native backend is supported only on Win
 
 func NativeMaxThreads() int                                      { return 1 }
 func NativeDLLVersion() string                                   { return "unavailable" }
+func NativeKernelBuild() string                                  { return "unavailable" }
+func NativeDLLPath() string                                      { return "" }
 func NativeAffinityFailures() uint32                             { return 0 }
 func NativeAffinityStats() (attempted, succeeded, failed uint32) { return 0, 0, 0 }
 func NativeProcessorGroups() uint32                              { return 0 }

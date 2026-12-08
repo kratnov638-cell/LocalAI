@@ -127,6 +127,59 @@ func TestPreloadMappedTouchesWholeFileWithoutCopying(t *testing.T) {
 	}
 }
 
+func TestLoadIntoRAMRetainsCompleteFileAndServesTensorReadsFromResidentBuffer(t *testing.T) {
+	const rows, cols = 64, 32
+	weights := make([]float32, rows*cols)
+	for i := range weights {
+		weights[i] = float32(i) / 17
+	}
+	path := writeFloatGGUF(t, rows, cols, weights)
+	g, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stats, err := g.LoadIntoRAM(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.Bytes != g.Size() || len(g.resident) != int(g.Size()) {
+		t.Fatalf("resident buffer size mismatch: stats=%d resident=%d file=%d", stats.Bytes, len(g.resident), g.Size())
+	}
+	if len(g.mapped) != 0 {
+		t.Fatal("full RAM load unexpectedly created a file mapping")
+	}
+	// Close the backing file while retaining the resident buffer. Tensor reads
+	// must continue to work without a file or mmap fallback.
+	g.packedMu.Lock()
+	if err := g.file.Close(); err != nil {
+		g.packedMu.Unlock()
+		t.Fatal(err)
+	}
+	g.file = nil
+	g.packedMu.Unlock()
+	raw, err := g.TensorData("test.weight")
+	if err != nil {
+		t.Fatal(err)
+	}
+	offset := int(g.Tensors["test.weight"].Offset)
+	if len(raw) == 0 || &raw[0] != &g.resident[offset] {
+		t.Fatal("TensorData did not return a view into the resident GGUF buffer")
+	}
+	readback := make([]byte, 16)
+	if err := g.ReadAt("test.weight", 0, readback); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(readback, raw[:len(readback)]) {
+		t.Fatal("ReadAt did not return bytes from the resident GGUF buffer")
+	}
+	if err := g.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if g.resident != nil {
+		t.Fatal("Close did not release the resident model buffer")
+	}
+}
+
 func TestPreloadMappedAndCloseSerializeFileMappingLifecycle(t *testing.T) {
 	path := writeFloatGGUF(t, 64, 32, make([]float32, 64*32))
 	g, err := Open(path)

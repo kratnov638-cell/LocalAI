@@ -6,9 +6,12 @@ components and must not be treated as interchangeable GGUF architectures.
 """
 from __future__ import annotations
 
+import json
 import os
 import queue
+import secrets
 import shutil
+import struct
 import subprocess
 import tempfile
 import threading
@@ -40,7 +43,11 @@ class GenerativeEngine:
     independently from ``engine.model`` (the language-model implementation).
     """
 
-    SUPPORTED_ARCHITECTURES = {"sdxl", "flux3"}
+    SUPPORTED_ARCHITECTURES = {"sdxl", "flux3", "anima"}
+    ANIMA_DIFFUSION_SIGNATURES = (
+        {"model.diffusion_model.llm_adapter.embed.weight", "model.diffusion_model.x_embedder.proj.1.weight"},
+        {"llm_adapter.embed.weight", "x_embedder.proj.1.weight"},
+    )
     RUNTIME_RELATIVE_PATHS = (
         Path("engine/generative/bin/sd-cli.exe"),
         Path("engine/generative/bin/sd-cli"),
@@ -86,34 +93,79 @@ class GenerativeEngine:
         return candidates[0].resolve() if candidates else None
 
     def find_image_model(self) -> Path | None:
-        """Prefer FLUX.3 Klein when installed in a dedicated model subfolder.
+        """Prefer Anima or FLUX.3 Klein when installed in a dedicated model subfolder.
 
         Keep the existing SDXL discovery as the fallback so existing installs
-        retain their previous default whenever no FLUX.3 model is present.
+        retain their previous default whenever no Anima or FLUX.3 model is present.
         Only inspect the model root and its immediate child directories; do
         not recursively walk the user's entire model library at startup.
         """
         if self.models_dir.is_dir():
-            candidates = list(self.models_dir.glob("flux3-image-klein*.gguf"))
-            for directory in self.models_dir.iterdir():
-                if directory.is_dir():
-                    candidates.extend(directory.glob("flux3-image-klein*.gguf"))
-            for path in sorted(candidates, key=lambda item: str(item).casefold()):
-                try:
-                    if self.inspect_model(path).architecture == "flux3":
-                        return path.resolve()
-                except (GenerativeModelError, OSError, ValueError):
-                    continue
+            for patterns, expected_arch in (
+                (("anima*.safetensors", "anima*.gguf"), "anima"),
+                (("flux3-image-klein*.gguf",), "flux3"),
+            ):
+                candidates: list[Path] = []
+                for pattern in patterns:
+                    candidates.extend(self.models_dir.glob(pattern))
+                for directory in self.models_dir.iterdir():
+                    if directory.is_dir():
+                        for pattern in patterns:
+                            candidates.extend(directory.glob(pattern))
+                for path in sorted(candidates, key=lambda item: str(item).casefold()):
+                    try:
+                        if self.inspect_model(path).architecture == expected_arch:
+                            return path.resolve()
+                    except (GenerativeModelError, OSError, ValueError):
+                        continue
         return self.find_sdxl_model()
+
+    @staticmethod
+    def _read_safetensors_keys(path: Path) -> set[str] | None:
+        """Read tensor names from a safetensors JSON header without loading weights."""
+        try:
+            size = path.stat().st_size
+            if size < 16:
+                return None
+            with path.open("rb") as handle:
+                header_len = struct.unpack("<Q", handle.read(8))[0]
+                if header_len == 0 or header_len > 64 * 1024 * 1024 or 8 + header_len > size:
+                    return None
+                header = json.loads(handle.read(header_len).decode("utf-8"))
+            if not isinstance(header, dict):
+                return None
+            return {key for key in header.keys() if key != "__metadata__"}
+        except Exception:
+            return None
 
     def inspect_model(self, model_path: str | Path) -> ModelInfo:
         path = Path(model_path).expanduser().resolve()
         if not path.is_file():
             raise GenerativeModelError(f"Файл модели не найден: {path}")
         if path.suffix.casefold() in {".safetensors", ".ckpt"}:
-            if path.stat().st_size < 1024 * 1024:
+            size = path.stat().st_size
+            if size < 1024 * 1024:
                 raise GenerativeModelError("Файл checkpoint слишком мал и не похож на полную модель диффузии.")
-            return ModelInfo(path, "sdxl-checkpoint", 0, path.stat().st_size)
+            if path.suffix.casefold() == ".safetensors":
+                keys = self._read_safetensors_keys(path)
+                if keys:
+                    if any(sig.issubset(keys) for sig in self.ANIMA_DIFFUSION_SIGNATURES):
+                        return ModelInfo(path, "anima", len(keys), size)
+                    if {"model.embed_tokens.weight", "model.layers.0.self_attn.q_proj.weight"}.issubset(keys):
+                        raise GenerativeModelError(
+                            f"Файл {path.name} — это текстовый энкодер (LLM), а не основная модель диффузии. "
+                            "Выберите основной файл диффузии (например, anima-turbo-v1.2.safetensors)."
+                        )
+                    if (
+                        {"decoder.conv1.weight", "conv1.weight"}.issubset(keys)
+                        and not any("diffusion_model" in key or "blocks." in key for key in keys)
+                    ):
+                        raise GenerativeModelError(
+                            f"Файл {path.name} — это VAE, а не основная модель диффузии. "
+                            "Выберите основной файл диффузии (например, anima-turbo-v1.2.safetensors)."
+                        )
+                    return ModelInfo(path, "sdxl-checkpoint", len(keys), size)
+            return ModelInfo(path, "sdxl-checkpoint", 0, size)
         if path.suffix.casefold() != ".gguf":
             raise GenerativeModelError("Поддерживаются diffusion checkpoint .safetensors/.ckpt и standalone-модели .gguf.")
         try:
@@ -127,12 +179,14 @@ class GenerativeEngine:
                     "emb_in.image.weight", "txt_mode_blocks.0.q_proj.weight"
                 }.issubset(tensors):
                     architecture = "flux3"
+                elif not architecture and any(sig.issubset(tensors) for sig in self.ANIMA_DIFFUSION_SIGNATURES):
+                    architecture = "anima"
         except Exception as exc:
             raise GenerativeModelError(f"Не удалось прочитать GGUF-модель: {exc}") from exc
         if architecture not in self.SUPPORTED_ARCHITECTURES:
             raise GenerativeModelError(
                 f"Архитектура {architecture or 'неизвестна'} не поддерживается движком генерации. "
-                "Поддерживаются SDXL и FLUX.3 Image Klein; языковые GGUF-модели сюда не подходят."
+                "Поддерживаются Anima, FLUX.3 Image Klein и SDXL; языковые GGUF-модели сюда не подходят."
             )
         return ModelInfo(path, architecture, tensor_count, path.stat().st_size)
 
@@ -170,18 +224,18 @@ class GenerativeEngine:
         return None
 
     @staticmethod
-    def _backend_args(use_vulkan: bool, *, flux3: bool = False) -> list[str]:
+    def _backend_args(use_vulkan: bool, *, flux3: bool = False, anima: bool = False) -> list[str]:
         """Place diffusion/VAE on Vulkan and text encoding on CPU when requested.
 
-        FLUX.3 Klein needs a smaller Vulkan budget on 4 GiB cards: 2.7 GiB
-        completed a real 512x512 generation on the RX 6400, while 3.2 GiB
+        FLUX.3 Klein and Anima need a smaller Vulkan budget on 4 GiB cards:
+        2.7 GiB completed real 512x512 generations on the RX 6400, while 3.2 GiB
         left too little physical headroom for the diffusion workspace.
         Keep the existing 3.2 GiB SDXL setting unchanged.
         """
         if use_vulkan:
             return [
                 "--backend", "diffusion=vulkan0,te=cpu,vae=vulkan0",
-                "--max-vram", "vulkan0=2.7" if flux3 else "vulkan0=3.2",
+                "--max-vram", "vulkan0=2.7" if (flux3 or anima) else "vulkan0=3.2",
                 "--auto-fit", "on",
             ]
         return ["--backend", "cpu"]
@@ -209,18 +263,34 @@ class GenerativeEngine:
                 f"Движок ищет его автоматически в {expected}; выбирать exe в интерфейсе не нужно. "
                 "Поддержка GGUF-парсера сама по себе не запускает диффузионную модель."
             )
-        is_full_checkpoint = info.path.suffix.casefold() in {".safetensors", ".ckpt"}
+        is_full_checkpoint = info.architecture == "sdxl-checkpoint"
         if use_vulkan and not self.vulkan_device():
             raise GenerativeModelError(
                 "Включён Vulkan, но stable-diffusion.cpp не обнаруживает Vulkan backend. "
                 "Проверьте сборку ggml-vulkan.dll и драйвер AMD; переключатель можно отключить в Настройках."
             )
         is_flux3 = info.architecture == "flux3"
+        is_anima = info.architecture == "anima"
         flux3_components = self._find_flux3_components(info.path.parent) if is_flux3 else None
+        anima_components = self._find_anima_components(info.path.parent) if is_anima else None
         components = (
-            (None, None, None) if is_full_checkpoint or is_flux3
+            (None, None, None) if is_full_checkpoint or is_flux3 or is_anima
             else self._find_sdxl_components(info.path.parent)
         )
+        if is_anima and (not anima_components or not all(anima_components)):
+            llm = anima_components[0] if anima_components else None
+            vae = anima_components[1] if anima_components else None
+            missing = []
+            if not llm:
+                missing.append("Qwen3 0.6B (qwen_3_06b_base.safetensors — текстовый энкодер)")
+            if not vae:
+                missing.append("Qwen Image VAE (qwen_image_vae.safetensors)")
+            raise GenerativeModelError(
+                "Для Anima не найдены обязательные компоненты: "
+                + ", ".join(missing) + ".\n\n"
+                "Поместите их в папку с моделью Anima или задайте переменные "
+                "LOCALAI_ANIMA_LLM и LOCALAI_ANIMA_VAE."
+            )
         if is_flux3 and (not flux3_components or not all(flux3_components)):
             llm = flux3_components[0] if flux3_components else None
             vae = flux3_components[1] if flux3_components else None
@@ -237,7 +307,7 @@ class GenerativeEngine:
                 "Поместите их рядом с diffusion GGUF или задайте LOCALAI_FLUX3_LLM и "
                 "LOCALAI_FLUX3_VAE. Для генерации по тексту mmproj не требуется."
             )
-        if not is_full_checkpoint and not is_flux3 and (not components or not all(components)):
+        if not is_full_checkpoint and not is_flux3 and not is_anima and (not components or not all(components)):
             clip_l = components[0] if components else None
             clip_g = components[1] if components else None
             vae = components[2] if components else None
@@ -276,6 +346,12 @@ class GenerativeEngine:
         command = [str(runtime), "--mode", "img_gen"]
         if is_full_checkpoint:
             command.extend(["--model", str(info.path)])
+        elif is_anima:
+            llm, vae = anima_components
+            command.extend([
+                "--diffusion-model", str(info.path),
+                "--llm", str(llm), "--vae", str(vae),
+            ])
         elif is_flux3:
             llm, vae = flux3_components
             command.extend([
@@ -288,7 +364,7 @@ class GenerativeEngine:
                 "--diffusion-model", str(info.path),
                 "--clip_l", str(clip_l), "--clip_g", str(clip_g), "--vae", str(vae),
             ])
-        command.extend(self._backend_args(use_vulkan, flux3=is_flux3))
+        command.extend(self._backend_args(use_vulkan, flux3=is_flux3, anima=is_anima))
         effective_steps = 16 if is_flux3 else int(steps)
         if is_flux3:
             # Klein is distilled for 16 Euler steps at CFG 1.0. On a 4 GiB
@@ -297,6 +373,16 @@ class GenerativeEngine:
             if use_vulkan:
                 command.append("--offload-to-cpu")
             command.append("--vae-tiling")
+        elif is_anima:
+            is_anima_turbo = "turbo" in info.path.name.casefold()
+            if is_anima_turbo:
+                command.extend(["--cfg-scale", "1.0", "--sampling-method", "euler", "--scheduler", "simple"])
+            else:
+                command.extend(["--cfg-scale", "4.0", "--sampling-method", "euler", "--scheduler", "simple"])
+            if use_vulkan:
+                command.append("--offload-to-cpu")
+            command.append("--vae-tiling")
+        effective_seed = secrets.randbelow(2147483647) + 1 if int(seed) < 0 else int(seed)
         command.extend([
             # stable-diffusion.cpp interprets <= 0 as physical CPU cores.
             # Do not force all logical threads: that can oversubscribe this CPU.
@@ -305,7 +391,7 @@ class GenerativeEngine:
             "--prompt-file", str(prompt_files[0]),
             "--negative-prompt-file", str(prompt_files[1]),
             "--width", str(int(width)), "--height", str(int(height)),
-            "--steps", str(effective_steps), "--seed", str(int(seed)), "--output", str(output),
+            "--steps", str(effective_steps), "--seed", str(effective_seed), "--output", str(output),
         ])
         if width < 64 or height < 64 or width % 8 or height % 8:
             raise GenerativeModelError("Ширина и высота должны быть не меньше 64 и кратны 8.")
@@ -314,13 +400,21 @@ class GenerativeEngine:
         if cancelled and cancelled():
             raise GenerativeModelError("Генерация отменена пользователем.")
         if progress:
-            progress(
-                ("Запуск FLUX.3: diffusion и VAE — AMD Vulkan, Qwen3-VL — CPU, веса с offload…"
-                 if use_vulkan else "Запуск FLUX.3 на CPU; загрузка Qwen3-VL и FLUX.2 VAE…")
-                if is_flux3 else
-                ("Запуск SDXL: diffusion и VAE — AMD Vulkan, текстовые энкодеры — CPU…"
-                 if use_vulkan else "Запуск SDXL на CPU; загрузка компонентов…")
-            )
+            if is_anima:
+                progress(
+                    "Запуск Anima: diffusion и VAE — AMD Vulkan, Qwen3 0.6B — CPU, веса с offload…"
+                    if use_vulkan else "Запуск Anima на CPU; загрузка Qwen3 0.6B и Qwen Image VAE…"
+                )
+            elif is_flux3:
+                progress(
+                    "Запуск FLUX.3: diffusion и VAE — AMD Vulkan, Qwen3-VL — CPU, веса с offload…"
+                    if use_vulkan else "Запуск FLUX.3 на CPU; загрузка Qwen3-VL и FLUX.2 VAE…"
+                )
+            else:
+                progress(
+                    "Запуск SDXL: diffusion и VAE — AMD Vulkan, текстовые энкодеры — CPU…"
+                    if use_vulkan else "Запуск SDXL на CPU; загрузка компонентов…"
+                )
         logger = __import__("logging").getLogger(__name__)
         logger.info("Image generation command (%s): %s", info.architecture,
                     subprocess.list2cmdline(command))
@@ -454,6 +548,42 @@ class GenerativeEngine:
                     if vae is None and candidate.suffix.casefold() == ".safetensors" and name in {
                         "ae.safetensors", "flux2vae.safetensors", "flux2ae.safetensors"
                     }:
+                        vae = candidate.resolve()
+                    if llm is not None and vae is not None:
+                        break
+            if llm is not None and vae is not None:
+                break
+        return llm, vae
+
+    def _find_anima_components(self, folder: Path) -> tuple[Path | None, Path | None]:
+        """Resolve the Qwen3 0.6B text encoder and Qwen Image VAE for Anima."""
+        search_dirs = [folder, self.models_dir, self.project_root / "models",
+                       self.project_root / "engine/generative/models"]
+        search_dirs = list(dict.fromkeys(p.resolve() for p in search_dirs if p.is_dir()))
+
+        def configured(env_name: str) -> Path | None:
+            value = os.environ.get(env_name, "").strip()
+            if not value:
+                return None
+            candidate = Path(value).expanduser().resolve()
+            return candidate if candidate.is_file() else None
+
+        llm = configured("LOCALAI_ANIMA_LLM")
+        vae = configured("LOCALAI_ANIMA_VAE")
+        for directory in search_dirs:
+            if llm is None or vae is None:
+                for candidate in sorted(directory.rglob("*"), key=lambda item: str(item).casefold()):
+                    if not candidate.is_file():
+                        continue
+                    suffix = candidate.suffix.casefold()
+                    if suffix not in {".safetensors", ".gguf"}:
+                        continue
+                    name = candidate.name.casefold().replace("-", "").replace("_", "")
+                    if llm is None and "qwen306b" in name:
+                        llm = candidate.resolve()
+                    if vae is None and suffix == ".safetensors" and (
+                        "qwenimagevae" in name or "wanvae" in name or (candidate.parent == folder and "vae" in name)
+                    ):
                         vae = candidate.resolve()
                     if llm is not None and vae is not None:
                         break

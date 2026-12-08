@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"sync"
 
+	"localai/internal/experimental/ssmavx2"
 	"localai/internal/experimental/ssmnative"
 	"localai/internal/hwprofile"
 )
@@ -172,43 +173,56 @@ func (p *qwen35SSMHeadPool) runAttention(d *Qwen35, q, kCache, vCache, output []
 // accumulation order. Parallel tasks own disjoint head state and output slices,
 // so scheduling cannot reorder any floating-point reduction.
 func qwen35UpdateSSMHeadRange(task qwen35SSMHeadTask) {
-	if task.native {
-		if len(task.factors) < task.end-task.start {
-			panic("native SSM candidate has insufficient per-head factor scratch")
-		}
+	if task.native && len(task.factors) >= task.end-task.start {
 		for h := task.start; h < task.end; h++ {
 			task.factors[h-task.start] = float32(math.Exp(float64(task.decay[h])))
 		}
 		if err := ssmnative.UpdateRange(task.state, task.qv, task.kv, task.v, task.beta, task.factors,
-			task.core, task.predicted, task.delta, len(task.beta), task.start, task.end, task.keyDim, task.valueDim); err != nil {
-			panic(err)
+			task.core, task.predicted, task.delta, len(task.beta), task.start, task.end, task.keyDim, task.valueDim); err == nil {
+			return
 		}
-		return
 	}
+	headState := task.keyDim * task.valueDim
 	for h := task.start; h < task.end; h++ {
-		base := h * task.keyDim * task.valueDim
+		base := h * headState
 		factor := float32(math.Exp(float64(task.decay[h])))
-		clear(task.predicted)
-		// Fuse decay with the predicted reduction to avoid rereading state.
-		for i := 0; i < task.keyDim; i++ {
-			off := base + i*task.valueDim
-			kval := task.kv[h*task.keyDim+i]
-			for j := 0; j < task.valueDim; j++ {
-				decayed := task.state[off+j] * factor
-				task.state[off+j] = decayed
-				task.predicted[j] += decayed * kval
+		qBase := h * task.keyDim
+		vBase := h * task.valueDim
+		if err := ssmavx2.UpdateHead(
+			task.state[base:base+headState],
+			task.core[vBase:vBase+task.valueDim],
+			task.predicted[:task.valueDim],
+			task.delta[:task.valueDim],
+			task.qv[qBase:qBase+task.keyDim],
+			task.kv[qBase:qBase+task.keyDim],
+			task.v[vBase:vBase+task.valueDim],
+			task.keyDim,
+			task.valueDim,
+			factor,
+			task.beta[h],
+		); err != nil {
+			// Fallback to in-place scalar update if slice bounds ever mismatch.
+			clear(task.predicted)
+			for i := 0; i < task.keyDim; i++ {
+				off := base + i*task.valueDim
+				kval := task.kv[qBase+i]
+				for j := 0; j < task.valueDim; j++ {
+					decayed := task.state[off+j] * factor
+					task.state[off+j] = decayed
+					task.predicted[j] += decayed * kval
+				}
 			}
-		}
-		for j := 0; j < task.valueDim; j++ {
-			task.delta[j] = (task.v[h*task.valueDim+j] - task.predicted[j]) * task.beta[h]
-		}
-		for i := 0; i < task.keyDim; i++ {
-			off := base + i*task.valueDim
-			kval := task.kv[h*task.keyDim+i]
-			qval := task.qv[h*task.keyDim+i]
 			for j := 0; j < task.valueDim; j++ {
-				task.state[off+j] += kval * task.delta[j]
-				task.core[h*task.valueDim+j] += task.state[off+j] * qval
+				task.delta[j] = (task.v[vBase+j] - task.predicted[j]) * task.beta[h]
+			}
+			for i := 0; i < task.keyDim; i++ {
+				off := base + i*task.valueDim
+				kval := task.kv[qBase+i]
+				qval := task.qv[qBase+i]
+				for j := 0; j < task.valueDim; j++ {
+					task.state[off+j] += kval * task.delta[j]
+					task.core[vBase+j] += task.state[off+j] * qval
+				}
 			}
 		}
 	}
